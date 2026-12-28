@@ -85,6 +85,7 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
         private const val EXTRA_PIP_CMD = "pip_cmd"
         private const val PIP_CMD_PLAY_PAUSE = 1
         private const val PIP_CMD_NEXT = 2
+        private const val CENTER_MUTE_HOLD_MS = 2_500L
 
         fun intent(
             ctx: Context,
@@ -1752,13 +1753,12 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
         if (event.action == KeyEvent.ACTION_DOWN) {
             when (keyCode) {
                 KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> {
-                    if (event.repeatCount > 0) return true
+                    if (event.repeatCount > 0) return !(controlsVisible && b.btnRandom.hasFocus())
                     centerLongPressFired = false
                     handler.removeCallbacks(centerLongPressRunnable)
-                    handler.postDelayed(
-                        centerLongPressRunnable,
-                        android.view.ViewConfiguration.getLongPressTimeout().toLong()
-                    )
+                    if (!(controlsVisible && b.btnRandom.hasFocus())) {
+                        handler.postDelayed(centerLongPressRunnable, CENTER_MUTE_HOLD_MS)
+                    }
                     if (!controlsVisible) {
                         pendingShowControlsOnCenterUp = true
                         return true
