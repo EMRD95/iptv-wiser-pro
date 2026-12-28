@@ -10,7 +10,7 @@ object Languages {
 
     /** Values for AppCompat's per-app locale (BCP-47 tags). */
     val supportedTags: List<String> = listOf(
-        "en", "fr", "es", "es-419", "de", "it", "pt", "pt-BR", "ru", "ar", "fa", "tr", "pl", "nl", "uk", "sv", "da", "cs", "ro", "el", "zh-CN", "hi", "ko", "ja"
+        "en", "fr", "es", "es-419", "de", "it", "pt", "pt-BR", "ru", "ar", "fa", "tr", "pl", "nl", "uk", "sv", "da", "cs", "ro", "el", "zh-CN", "hi", "ko", "ja", "th"
     )
 
     private val names: Map<String, String> = mapOf(
@@ -37,7 +37,8 @@ object Languages {
         "zh-CN" to "简体中文",
         "hi" to "हिन्दी",
         "ko" to "한국어",
-        "ja" to "日本語"
+        "ja" to "日本語",
+        "th" to "ภาษาไทย"
     )
 
     fun displayName(tag: String): String =
