@@ -23,28 +23,28 @@ object PipHelper {
 }
 
 /**
- * Non-repeating random channel selector with a back-history stack so Prev returns
- * through previously surfed random channels.
+ * Non-repeating random channel selector with a cursor-based back/forward timeline so Prev
+ * returns through previously surfed random channels and Next replays the exact same path forward.
  */
 class ShuffleQueue(private val random: Random = Random.Default) {
     private val visited = HashSet<Int>()
-    private val history = ArrayDeque<Int>()
+    private val timeline = ArrayList<Int>()
+    private var cursor = -1
 
-    fun next(size: Int, currentIndex: Int): Int {
-        if (size <= 0) return 0
-        if (size == 1) return 0
-        if (currentIndex in 0 until size) {
+    private fun ensureOrigin(size: Int, currentIndex: Int) {
+        if (cursor < 0 && currentIndex in 0 until size) {
+            timeline.add(currentIndex)
+            cursor = 0
             visited.add(currentIndex)
-            if (history.lastOrNull() != currentIndex) {
-                history.addLast(currentIndex)
-                if (history.size > 100) history.removeFirst()
-            }
         }
+    }
+
+    private fun pickFresh(size: Int, currentIndex: Int): Int {
         if (visited.size >= size) {
             visited.clear()
             if (currentIndex in 0 until size) visited.add(currentIndex)
         }
-        val picked = if (visited.size * 2 < size) {
+        return if (visited.size * 2 < size) {
             // O(1) rejection sampling avoids allocating a giant list for 10k-50k channel playlists.
             var r = random.nextInt(size)
             while (r in visited) {
@@ -56,21 +56,48 @@ class ShuffleQueue(private val random: Random = Random.Default) {
             if (candidates.isNotEmpty()) candidates[random.nextInt(candidates.size)]
             else (currentIndex + 1) % size
         }
+    }
+
+    private fun appendToTimeline(index: Int) {
+        timeline.add(index)
+        if (timeline.size > MAX_HISTORY) {
+            timeline.removeAt(0)
+        }
+        cursor = timeline.lastIndex
+    }
+
+    fun next(size: Int, currentIndex: Int): Int {
+        if (size <= 0) return 0
+        if (size == 1) return 0
+        ensureOrigin(size, currentIndex)
+        if (cursor >= 0 && cursor < timeline.lastIndex) {
+            cursor++
+            return timeline[cursor]
+        }
+        val picked = pickFresh(size, currentIndex)
         visited.add(picked)
+        appendToTimeline(picked)
         return picked
     }
 
-    fun prev(): Int? = if (history.isEmpty()) null else history.removeLast()
+    fun prev(): Int? {
+        if (cursor <= 0) return null
+        cursor--
+        return timeline[cursor]
+    }
 
-    fun peekPrev(): Int? = history.lastOrNull()
+    fun peekPrev(): Int? = if (cursor <= 0) null else timeline[cursor - 1]
 
     /**
-     * Picks a random unvisited index without mutating history/visited, so a cancelled swipe
-     * never corrupts the shuffle order. Call [commit] when the user completes the swipe.
+     * Returns the next channel in the forward timeline if the user went back, otherwise picks
+     * a random unvisited index without mutating state (call [commit] when a swipe finishes).
      */
     fun peekNext(size: Int, currentIndex: Int): Int {
         if (size <= 0) return 0
         if (size == 1) return 0
+        if (cursor >= 0 && cursor < timeline.lastIndex) {
+            return timeline[cursor + 1]
+        }
         val resetNeeded = visited.size >= size || (visited.size == size - 1 && currentIndex in 0 until size && currentIndex !in visited)
         val blocked = if (resetNeeded) setOf(currentIndex) else (visited + currentIndex)
         if (blocked.size * 2 < size) {
@@ -84,24 +111,31 @@ class ShuffleQueue(private val random: Random = Random.Default) {
     }
 
     fun commit(size: Int, pickedIndex: Int, fromIndex: Int) {
-        if (size <= 0) return
-        if (fromIndex in 0 until size) {
-            visited.add(fromIndex)
-            if (history.lastOrNull() != fromIndex) {
-                history.addLast(fromIndex)
-                if (history.size > 100) history.removeFirst()
-            }
+        if (size <= 0 || pickedIndex !in 0 until size) return
+        ensureOrigin(size, fromIndex)
+        if (cursor >= 0 && cursor < timeline.lastIndex && timeline[cursor + 1] == pickedIndex) {
+            cursor++
+            return
+        }
+        if (cursor >= 0 && cursor < timeline.lastIndex) {
+            timeline.subList(cursor + 1, timeline.size).clear()
         }
         if (visited.size >= size) {
             visited.clear()
             if (fromIndex in 0 until size) visited.add(fromIndex)
         }
-        if (pickedIndex in 0 until size) visited.add(pickedIndex)
+        visited.add(pickedIndex)
+        appendToTimeline(pickedIndex)
     }
 
     fun reset() {
         visited.clear()
-        history.clear()
+        timeline.clear()
+        cursor = -1
+    }
+
+    companion object {
+        private const val MAX_HISTORY = 200
     }
 }
 
