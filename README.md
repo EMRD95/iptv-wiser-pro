@@ -1,16 +1,21 @@
 # IPTV Wiser Pro
 
-A free, open-source IPTV player for Android TV, Android phones and tablets, written from
-scratch in Kotlin under the GPL-3.0. Built for the classic IPTV Smarters Pro layout — no
-ads, no paywall, no cloud accounts — with Xtream Codes, M3U playlists, live TV with EPG,
-movies, series, catch-up, multi-screen, parental control, self-built `libmpv` + ExoPlayer,
-and background refresh.
+Ultra fast, lightweight, free, and open-source IPTV player for Android TV, phones, and tablets. Clean, familiar layout with no ads, no paywall, no tracking, and no cloud accounts. Everything stays on your device.
 
-Independent project: new code, new resources, no affiliation with or endorsement by
-IPTV Smarters Pro / WHMCS Smarters.
+Made to run smoothly even on cheap **1.5 GB RAM TV boxes**: opens in **~0.5 s** with no splash screen, loads **300,000 channels, movies, and series in 2.44 s**, and stays **under 60 MB of RAM** during import.
+
+* **Easy setup:** Xtream Codes, M3U URLs, and local files, with multiple playlists and QR code / 6-digit PIN login from your phone or PC (no typing on a TV remote)
+* **Live TV:** clean categories (hide, reorder, sort, or restore provider order), live preview, random channel surfing with back/forward history, swipe zapping, TV guide with reminders, catch-up, 4-screen view, and PiP on phones
+* **Movies & Series:** fast search, poster or list view, resume watching, subtitles, parental PIN lock, built-in speed test, and local settings backup
+* **Smooth playback:** handles tricky live streams that show a black screen in other players, with hardware acceleration
+
+*No channels, movies, series, or playlists are included. You bring your own.*
 
 * License: GPL-3.0 (`LICENSE`)
 * Package ID: `dev.iptvwiser.pro`
+* Independent project built from scratch in Kotlin, not affiliated with or endorsed by any third-party IPTV app or service.
+
+*(Technical details, architecture, build instructions, tests, and full benchmark methodology are below for contributors.)*
 
 ## Screenshots
 
