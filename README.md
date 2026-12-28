@@ -21,10 +21,6 @@ other app, and no affiliation with or endorsement by Smarters Pro.
 |---|---|
 | ![Movies TV](docs/screenshots/movies_tv.png) | ![Login TV](docs/screenshots/login_tv.png) |
 
-<p align="center">
-  <img src="docs/screenshots/live_phone.png" width="240" alt="Live categories on phone" />
-</p>
-
 ---
 
 ## Features
