@@ -246,6 +246,13 @@
     <string name="categories_sort_az">Trier A–Z</string>
     <string name="categories_sort_za">Trier Z–A</string>
     <string name="categories_show_all">Tout afficher</string>
+    <string name="categories_sort_menu">Trier</string>
+    <string name="categories_sort_default">Ordre par défaut</string>
+    <string name="categories_visibility_menu">Visibilité</string>
+    <string name="categories_hide_all">Tout masquer</string>
+    <string name="categories_undo">Annuler</string>
+    <string name="categories_show_all_confirm">Réafficher toutes les catégories ? Tu pourras annuler juste après.</string>
+    <string name="categories_hide_all_confirm">Masquer toutes les catégories pour n\'activer que celles que tu veux ?</string>
     <string name="live_epg_only_short">EPG</string>
     <string name="live_epg_only_on">Chaînes sans EPG masquées</string>
     <string name="live_epg_only_on_id_only">Chaînes sans ID EPG masquées (synchronise l\'EPG pour filtrer les programmes)</string>

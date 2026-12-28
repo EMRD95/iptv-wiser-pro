@@ -150,6 +150,44 @@ class AppPrefs(context: Context) {
         get() = sp.getInt("reminder_minutes", 5)
         set(v) = sp.edit().putInt("reminder_minutes", v.coerceIn(1, 60)).apply()
 
+    // ---- Category manager snapshots ---------------------------------------
+
+    fun getCategoryDefaultOrder(profileId: Long, kind: String): List<String> {
+        val raw = sp.getString("cat_default_order_${profileId}_$kind", null) ?: return emptyList()
+        return runCatching {
+            val arr = org.json.JSONArray(raw)
+            List(arr.length()) { arr.getString(it) }
+        }.getOrDefault(emptyList())
+    }
+
+    fun saveCategoryDefaultOrderIfAbsent(profileId: Long, kind: String, ids: List<String>) {
+        val key = "cat_default_order_${profileId}_$kind"
+        if (ids.isEmpty() || sp.contains(key)) return
+        val arr = org.json.JSONArray()
+        ids.forEach { arr.put(it) }
+        sp.edit().putString(key, arr.toString()).apply()
+    }
+
+    fun getCategoryHiddenBackup(profileId: Long, kind: String): Set<String>? {
+        val raw = sp.getString("cat_hidden_backup_${profileId}_$kind", null) ?: return null
+        return runCatching {
+            val arr = org.json.JSONArray(raw)
+            val out = HashSet<String>(arr.length())
+            for (i in 0 until arr.length()) out.add(arr.getString(i))
+            out
+        }.getOrNull()
+    }
+
+    fun saveCategoryHiddenBackup(profileId: Long, kind: String, hiddenIds: Set<String>) {
+        val arr = org.json.JSONArray()
+        hiddenIds.forEach { arr.put(it) }
+        sp.edit().putString("cat_hidden_backup_${profileId}_$kind", arr.toString()).apply()
+    }
+
+    fun clearCategoryHiddenBackup(profileId: Long, kind: String) {
+        sp.edit().remove("cat_hidden_backup_${profileId}_$kind").apply()
+    }
+
     // ---- TMDB metadata ----------------------------------------------------
 
     var tmdbEnabled: Boolean

@@ -52,32 +52,34 @@
         android:orientation="horizontal">
 
         <Button
-            android:id="@+id/btnSortAZ"
+            android:id="@+id/btnSortCats"
             style="@style/Button.Pill.Outlined"
             android:layout_width="0dp"
-            android:layout_height="32dp"
+            android:layout_height="34dp"
             android:layout_weight="1"
-            android:text="@string/categories_sort_az"
+            android:text="@string/categories_sort_menu"
             android:textSize="11sp" />
 
         <Button
-            android:id="@+id/btnSortZA"
+            android:id="@+id/btnVisibilityCats"
             style="@style/Button.Pill.Outlined"
             android:layout_width="0dp"
-            android:layout_height="32dp"
+            android:layout_height="34dp"
             android:layout_marginStart="6dp"
             android:layout_weight="1"
-            android:text="@string/categories_sort_za"
+            android:text="@string/categories_visibility_menu"
             android:textSize="11sp" />
 
         <Button
-            android:id="@+id/btnShowAllCats"
+            android:id="@+id/btnUndoCats"
             style="@style/Button.Pill.Outlined"
             android:layout_width="0dp"
-            android:layout_height="32dp"
+            android:layout_height="34dp"
             android:layout_marginStart="6dp"
             android:layout_weight="1"
-            android:text="@string/categories_show_all"
+            android:enabled="false"
+            android:alpha="0.45"
+            android:text="@string/categories_undo"
             android:textSize="11sp" />
     </LinearLayout>
 

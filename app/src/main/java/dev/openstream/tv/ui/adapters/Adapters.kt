@@ -345,7 +345,8 @@ sealed class LiveRow {
 class ChannelAdapter(
     private val onClick: (LiveStreamEntity) -> Unit,
     private val onLongClick: ((LiveStreamEntity) -> Unit)? = null,
-    private val onFocus: ((LiveStreamEntity) -> Unit)? = null
+    private val onFocus: ((LiveStreamEntity) -> Unit)? = null,
+    private val onGridRightEdge: ((position: Int, nextStreamPos: Int?) -> Boolean)? = null
 ) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
 
     private val rows: MutableList<LiveRow> = ArrayList()
@@ -387,7 +388,19 @@ class ChannelAdapter(
         is LiveRow.Stream -> if (gridMode) TYPE_GRID else TYPE_LIST
     }
 
+    var gridSpanCount: Int = 4
+
     fun isHeader(position: Int): Boolean = rows.getOrNull(position) is LiveRow.Header
+
+    private fun isEndOfGridRow(position: Int): Boolean {
+        val next = rows.getOrNull(position + 1) ?: return true
+        if (next is LiveRow.Header) return true
+        // Count how many consecutive Stream rows belong to this section up to `position`.
+        var start = position
+        while (start > 0 && rows[start - 1] is LiveRow.Stream) start--
+        val col = (position - start) % gridSpanCount.coerceAtLeast(1)
+        return col == gridSpanCount.coerceAtLeast(1) - 1
+    }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
         val inflater = LayoutInflater.from(parent.context)
@@ -485,6 +498,20 @@ class ChannelAdapter(
                                 onLongClick.invoke(item)
                                 true
                             } else false
+                        }
+                        b.channelRoot.setOnKeyListener { _, keyCode, event ->
+                            if (event.action == android.view.KeyEvent.ACTION_DOWN &&
+                                keyCode == android.view.KeyEvent.KEYCODE_DPAD_RIGHT &&
+                                gridMode &&
+                                onGridRightEdge != null
+                            ) {
+                                val pos = holder.bindingAdapterPosition
+                                if (pos != RecyclerView.NO_POSITION && isEndOfGridRow(pos)) {
+                                    val nextPos = ((pos + 1) until rows.size).firstOrNull { rows[it] is LiveRow.Stream }
+                                    return@setOnKeyListener onGridRightEdge.invoke(pos, nextPos)
+                                }
+                            }
+                            false
                         }
                     }
                     is ListVH -> {

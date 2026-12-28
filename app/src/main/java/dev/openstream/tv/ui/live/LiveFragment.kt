@@ -157,6 +157,17 @@ class LiveFragment : Fragment() {
                 focusedStreamId = stream.streamId
                 previewChannel(stream)
                 updateEpgPanel(stream)
+            },
+            onGridRightEdge = { _, nextStreamPos ->
+                if (nextStreamPos != null) {
+                    focusChannelPosition(nextStreamPos)
+                    true
+                } else {
+                    if (!loadingPage && hasMorePages && filterText.isBlank()) {
+                        loadChannels(reset = false)
+                    }
+                    true
+                }
             }
         )
         applyChannelLayoutMode()
@@ -229,11 +240,28 @@ class LiveFragment : Fragment() {
         else -> categoryNames[catId] ?: getString(R.string.live_categories)
     }
 
+    private fun focusChannelPosition(pos: Int) {
+        if (_b == null || pos < 0) return
+        val rv = b.channels
+        val vh = rv.findViewHolderForAdapterPosition(pos)
+        if (vh != null) {
+            vh.itemView.requestFocus()
+            return
+        }
+        rv.scrollToPosition(pos)
+        rv.post {
+            if (_b != null) {
+                rv.findViewHolderForAdapterPosition(pos)?.itemView?.requestFocus()
+            }
+        }
+    }
+
     private fun applyChannelLayoutMode() {
         val ctx = context ?: return
+        val span = if (previewPanelEnabled) 4 else 2
         channelAdapter?.gridMode = isGridMode
+        channelAdapter?.gridSpanCount = span
         b.channels.layoutManager = if (isGridMode) {
-            val span = if (previewPanelEnabled) 4 else 2
             GridLayoutManager(ctx, span).apply {
                 spanSizeLookup = object : GridLayoutManager.SpanSizeLookup() {
                     override fun getSpanSize(position: Int): Int =
