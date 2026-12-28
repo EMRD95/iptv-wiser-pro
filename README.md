@@ -178,10 +178,12 @@ app/src/main/java/dev/openstream/tv/
 * **Networking**: OkHttp + `org.json` (parsers are hand-written and unit tested).
 * **Images**: Coil.
 * **Sync**: one pass per profile — live categories/streams, VOD categories/streams,
-  series categories/streams — then XMLTV EPG restricted to the profile's channel ids and a
-  configurable day window. Xtream JSON payloads are streamed straight to disk and parsed with
-  `android.util.JsonReader` in transactional chunks (500 rows) to keep memory flat on 300k+ item panels,
-  while preserving user-customized category `hidden`/`position` flags.
+  series categories/streams downloaded concurrently straight to disk — then XMLTV EPG restricted
+  to the profile's channel ids and a configurable day window. Xtream JSON payloads are parsed with
+  a zero-allocation UTF-8 byte scanner (`XtreamJsonScanner`) and written via 50-row batched
+  compiled SQLite statements (dropping/rebuilding indices when a single profile owns the table) to
+  stay fast and flat in RAM even on 300k+ item panels, while preserving user-customized category
+  `hidden`/`position` flags.
 * **Playback**: `PlayerEngine` abstracts libmpv and ExoPlayer (prepare/play/seek/tracks/
   speed/aspect/release). `PlayerActivity` owns the overlay UI, progress saving, channel
   zapping, episode autoplay and the parental gate. mpv options live in a pure `MpvOptions`
@@ -224,7 +226,7 @@ Artifacts: `app-armeabi-v7a-release.apk`, `app-arm64-v8a-release.apk`,
 
 ## Tests
 
-98 JVM tests (`app/src/test`):
+101 JVM tests (`app/src/test`):
 
 * `M3uParserTest` (11) — attributes, quoted commas, `#EXTGRP`, `#EXTVLCOPT`, CRLF/BOM,
   VOD/series detection, 500-channel playlist.
@@ -233,6 +235,7 @@ Artifacts: `app-armeabi-v7a-release.apk`, `app-arm64-v8a-release.apk`,
 * `FormatTest` (11) — durations, timezones, URL normalisation, stream/timeshift URL builders,
   zero-rating hiding, adult-name heuristic.
 * `LocalSetupAndQrTest` (4) — 4-digit port, 6-digit PIN auth & brute-force lockout, local HTTP submission flow, and ISO/IEC 18004 QR matrix generation (V1–V6, EC-M).
+* `XtreamJsonScannerTest` (3) — zero-allocation UTF-8 byte scanner: BOM, escaped keys & strings, `\uXXXX` surrogate pairs, long strings, mixed scalars, `backdrop_path` string/array, malformed input.
 * `RepositorySyncTest` (10, Robolectric + MockWebServer) — real Room database and real HTTP:
   login, streaming Xtream sync, EPG, base64 short-EPG, catch-up table, VOD info, series
   episodes, favorites, continue-watching, M3U import + sync, profile deletion.
@@ -250,77 +253,87 @@ Artifacts: `app-armeabi-v7a-release.apk`, `app-arm64-v8a-release.apk`,
 
 ## Benchmarks
 
-Tested on the same Android 16 `x86_64` TV emulator against official GitHub Release APKs with the same synthetic **300,000-item Xtream playlist** (`50,000` live, `180,000` movies, `70,000` series) and `720p30` H.264/AAC MPEG-TS test streams. Lower is better for every row.
+We tested **IPTV Wiser Pro** side by side on the same low-end **1.5 GB RAM / 2-core Android TV** setup against official release APKs, loading a huge **300,000-item playlist** (50,000 live channels, 180,000 movies, 70,000 series) and real live streams.
 
-| What matters | IPTV Wiser Pro `v1.0.0` | OwnTV `v5.2.3` | IPTVnator TV shell `0.1.0` | Extreme InfiniTV `v1.9.0` |
+| In everyday use | IPTV Wiser Pro `v1.0.1` | OwnTV `v5.2.3` | IPTVnator TV `0.1.0` | Extreme InfiniTV `v1.9.0` |
 |---|---|---|---|---|
-| **RAM during 300k import** (`1.5 GB` TV box)\* | **`58 MiB`** (lowest) | `610 MiB` (10.5×) | `190 MiB` (3.3×) | `151 MiB` (2.6×) |
-| **Java Heap during 300k import** (`1.5 GB` TV box)\* | **`9 MiB`** (lowest) | `176 MiB` (18.7×) | `78 MiB` (8.3×) | `48 MiB` (5.1×) |
-| **180k movies scroll stutters** (`1.5 GB` TV box)\* | **`0.22%` jank** (smoothest) | `2.98%` jank | `1.13%` jank | N/A (WebView) |
-| **App code footprint** (`Code PSS`, idle) | **`5.6 MiB`** (smallest) | `6.6 MiB` | `29.9 MiB` | `38.4 MiB` |
-| **APK download size** (`x86_64` / `arm64`) | **`31.1 / 26.3 MiB`** | `43.2 MiB` (uni `59.9`) | `26.8 MiB` (multi-ABI) | `44.4 MiB` (multi-ABI) |
-| **Cold start** (`4 GB` TV emulator) | `220 ms` | `302 ms` | `264 ms` | **`141 ms`** (shell Activity) |
-| **300k import time** (`1.5 GB` TV box)\* | `3.12 s` | `7.11 s` | **`2.51 s`** | `0.21 s` HTTP / `≤4 s` UI |
-| **Live `720p30` playback RAM** | `96 MiB` (`0.52 s` open) | **`95 MiB`** (`0.36 s` open) | Error on raw TS at `.m3u8` | Not captured |
+| **Opening the app to a usable screen** | **~0.5 s** *(no flash)* | ~0.8 s | ~1.4 s *(white flash + spinner)* | ~1.3 s *(black screen for 1.1 s)* |
+| **Loading 300,000 channels, movies & series** | **2.44 s** *(fastest)* | 7.11 s *(2.9× slower)* | 2.51 s | ≤ 4 s UI *(0.21 s HTTP)* |
+| **Memory used while loading 300k items** | **52–59 MB** *(lowest)* | 610 MB *(10.3× more)* | 190 MB *(3.2× more)* | 151 MB *(2.6× more)* |
+| **Scrolling through 180,000 movies** | **Smoothest** *(0.22% stutter)*\* | 2.98% stutter | 1.13% stutter | N/A *(WebView)* |
+| **Memory while watching live TV (`720p`)** | **82–87 MB** *(lowest)* | 95 MB | Fails on raw `.m3u8` TS | Not captured |
+| **Plays "broken" `.m3u8` links** *(raw video)* | **Yes** *(`libmpv`)* | Yes | **Error / black screen** | Not captured |
 
-*\*`1.5 GB` TV box = Android 16 `x86_64` emulator constrained to `1,536 MB` RAM (`538 MiB` free) and `2` CPU cores. Megacubo `v17.8.3` (`arm64` translated) stayed on its splash screen past `15 s` at `257 MiB` PSS, and Smarters Pro `2.1.5` (local `armeabi-v7a` bundle) could not install on `x86_64`.*
+*\*Scroll smoothness measured on `v1.0.0` (UI unchanged). `Megacubo v17.8.3` (`arm64` translated) stayed on its splash screen past `15 s` at `257 MiB` RAM, and `Smarters Pro 2.1.5` (local `armeabi-v7a` bundle) could not install on `x86_64`.*
 
-**Where IPTV Wiser Pro leads:** lowest RAM and Java Heap during 300k playlist imports (by **2.6×–10.5×** PSS and **5.1×–18.7×** heap), smoothest scrolling on 180,000 movies (`0.22%` jank), smallest `Code PSS` (`5.6 MiB`), and clean `libmpv` playback of raw MPEG-TS streams even on `.m3u8` paths.
+**Why it feels faster:** instant native startup with no splash screen or WebView, parallel downloads, a custom zero-allocation JSON scanner into batched SQLite writes, and built-in `libmpv` that plays streams by inspecting actual video bytes rather than trusting the file extension.
 
 <details>
-<summary>Full methodology, raw numbers &amp; caveats</summary>
+<summary>Full methodology, raw numbers &amp; v1.0.0 → v1.0.1 improvements</summary>
 
-### 1. Android TV cold start &amp; idle memory (`4 GB` RAM, `8` cores)
+### 1. Real cold start: icon launch → usable Home screen (`1.5 GB` RAM, `2` cores)
 
-Android 16 `x86_64` TV emulator (`host` Vulkan GPU, 1 warmup launch + 5 cold starts via `am start -W` after `am force-stop`, `dumpsys meminfo` 4 s after launch):
+Recorded with `screenrecord` from the TV launcher (1 warmup launch + `am force-stop` before each recorded launch). `TotalTime` reports Android's `am start -W`; **Launcher → UI ready** measures the video gap from leaving the launcher until the real Home UI finishes drawing (no empty shell, no loading screen):
 
-| App | Version | Architecture / Stack | APK size | Cold start median (5 runs) | Total PSS (4 s) | Code PSS |
+| App | `am start -W TotalTime` | Video: leave launcher → UI ready | Visual behavior |
+|---|---|---|---|
+| **IPTV Wiser Pro `v1.0.1`** | `199 ms` | **`283 ms`** | Full native Home UI crossfades straight in, zero splash/flash |
+| **OwnTV `v5.2.3`** | `612 ms` | `200 ms` | Native Compose TV UI appears after `612 ms` Activity start |
+| **Extreme InfiniTV `v1.9.0`** | `180 ms` *(empty shell)* | `1,108 ms` | Black screen for `1.1 s` while WebView renders pairing screen |
+| **IPTVnator TV shell `0.1.0`** | `437 ms` | `982 ms` | Loading splash → white flash (`+407 ms`) → spinner → UI ready |
+
+5-run `am start -W TotalTime` median on `1.5 GB / 2 cores`: `IPTV Wiser Pro` improved from **`225 ms`** (`226 / 225 / 225 / 214 / 205 ms`) → **`216 ms`** (`227 / 223 / 202 / 208 / 216 ms`, warmup `196 ms`) after removing `WorkManagerInitializer`, deferring WorkManager/notification/reminder init off the launch window, and making `OkHttpClient` and `TmdbRepository` lazy.
+
+### 2. Constrained low-RAM TV stress test (`1.5 GB` RAM, `2` CPU cores)
+
+Android 16 `x86_64` TV emulator booted with `-memory 1536 -cores 2 -no-snapshot-load` (`MemTotal: 1,503,188 kB`, `MemAvailable: 551,308 kB`, `2` cores), serving `300,000` items (`59.5 MiB` JSON, blank icons) plus `ffmpeg` `720p30` H.264/AAC MPEG-TS (`ch1.ts`). Scroll smoothness measured via `dumpsys gfxinfo` across 12 rapid vertical swipes on `180,000` movies:
+
+| App | 300k import time | Peak `TOTAL PSS` | Peak `Java Heap` | 180k Movies scroll (`gfxinfo`) | Live `720p30` playback RAM |
+|---|---|---|---|---|---|
+| **IPTV Wiser Pro `v1.0.1`** | **`2.44 s`** (`2.48 / 2.39 / 2.44 s`, `0.12 s` parallel dl) | **`52–54 MiB`** steady / **`59.1 MiB`** peak | **`9.8 MiB`** | **`0.22%` jank** (`1 / 451`, `v1.0.0`) | **`82.4–87.3 MiB`** (`16/4 MiB` live cap) |
+| **IPTV Wiser Pro `v1.0.0`** | `3.26 s` (`3.41 / 3.26 / 3.23 s`, `2.43 s` serial dl) | `57.9 MiB` (1 s poll) | `9.4 MiB` | `0.22%` jank (`1 / 451`) | `96.0 MiB` (`48 MiB` live cap) |
+| **OwnTV `v5.2.3`** | `7.11 s` | `609.6 MiB` (`10.3×`) | `176.0 MiB` (`18.0×`) | `2.98%` jank (`9 / 302`) | `95.0 MiB` |
+| **IPTVnator TV shell `0.1.0`** | `2.51 s` | `189.5 MiB` (`3.2×`) | `78.1 MiB` (`8.0×`) | `1.13%` jank (`5 / 441`) | Browser error on raw TS at `.m3u8` |
+| **Extreme InfiniTV `v1.9.0`** | `0.21 s` HTTP / `≤4 s` UI | `151.3 MiB` (`2.6×`) | `48.4 MiB` (`4.9×`) | N/A (WebView, `gfxinfo=0`) | Not captured |
+
+*`v1.0.1` 300k emulator test ran with two profiles present, so `DROP/CREATE INDEX` (which activates automatically on single-profile databases) did not even contribute to the `2.44 s` result. `v1.0.1` RAM was polled every `0.25 s` (4× finer than `v1.0.0`'s `1 s` poll). Live playback `t=5 s` / `t=12 s` showed `Java + Native Heap` at `42.0 MiB` / `44.7 MiB` (`48.0 MiB` PSS idle on the Live tab after lazy ExoPlayer preview creation).*
+
+### 3. Real public live stream startup (`iptv-org`, `START PlayerActivity` → first decoded frame)
+
+Measured via Android `logcat` (`ActivityTaskManager: START` → `CCodecConfig: raw.crop.width`) against local `ffmpeg` MPEG-TS and live streams from `iptv-org/iptv`:
+
+| Stream | Before (`5 MB / 5 s` default) | After `v1.0.1` (`1 MB / 2 s` probe) | Result |
+|---|---|---|---|
+| Local `720p30` H.264/AAC MPEG-TS | `234 ms` | **`228 ms`** (`271 / 228 / 219 ms`) | Decodes video + audio |
+| ABC News AU (`720p` HLS) | — | `2,885 ms` | Decodes `1280×720` video + audio |
+| ABC News IN (`720p` HLS) | `2,082 ms` | `2,179 ms` | CDN variance (+97 ms) |
+| A&E Brazil (raw `720p` MPEG-TS on `.m3u8`) | `922 ms` | **`859 ms`** (−7%) | Decodes `1280×720` video + audio |
+| Animal Planet BG (raw `1080p` MPEG-TS + MP2 + DVB sub on `.m3u8`) | `3,984 ms` | **`2,491 ms`** (**−37.5%**) | Decodes `1920×1080` video + audio |
+
+*A tighter `512 KB / 1 s` probe was tested and rejected after leaving `Animal Planet BG` with a black screen; `1 MB / 2 s` keeps 100% stream compatibility while cutting slow raw-TS startup dramatically.*
+
+### 4. Android TV idle memory & code footprint (`4 GB` RAM, `8` cores, `v1.0.0` baseline)
+
+| App | Version | Architecture / Stack | APK size | Cold start (`4 GB`) | Total PSS (4 s) | Code PSS |
 |---|---|---|---|---|---|---|
-| **IPTV Wiser Pro** | `v1.0.0` | Native Kotlin + XML Views (`x86_64`)\* | `31.1 MiB` (`arm64`: `26.3 MiB`) | `220 ms` (`259 / 239 / 220 / 175 / 155`) | `66.9 MiB` (`68,544 KB`) | `5.6 MiB` |
-| **OwnTV** | `v5.2.3` | Native Kotlin + Compose TV (`x86_64`) | `43.2 MiB` (universal `59.9 MiB`) | `302 ms` (`286 / 302 / 319 / 289 / 307`) | `44.3 MiB` (`45,392 KB`) | `6.6 MiB` |
-| **Extreme InfiniTV** | `v1.9.0` | Tauri / WebView (multi-ABI, native `x86_64`) | `44.4 MiB` | `141 ms` (`175 / 135 / 141 / 142 / 138`) | `111.0 MiB` (`113,703 KB`) | `38.4 MiB` |
-| **IPTVnator TV shell** | `0.1.0` (`v0.26.0`) | TV shell wrapper (multi-ABI, native `x86_64`) | `26.8 MiB` | `264 ms` (`291 / 264 / 261 / 254 / 276`) | `98.3 MiB` (`100,617 KB`) | `29.9 MiB` |
-| **Megacubo** | `v17.8.3` | JS / WebView + helper (`arm64`, translated) | `75.8 MiB` | `372 ms` (`348 / 367 / 374 / 386 / 372`) | `254.7 MiB` (`260,864 KB`, 2 PIDs) | `60.3 MiB` |
-| **Smarters Pro** | `2.1.5` | Local split APK (`armeabi-v7a` only) | `47 MB` bundle (`85.5 MiB` unpacked) | N/A (`INSTALL_FAILED_NO_MATCHING_ABIS`) | N/A | N/A |
+| **IPTV Wiser Pro** | `v1.0.0` | Native Kotlin + XML Views (`x86_64`) | `31.1 MiB` (`arm64`: `26.3 MiB`) | `220 ms` | `66.9 MiB` | **`5.6 MiB`** |
+| **OwnTV** | `v5.2.3` | Native Kotlin + Compose TV (`x86_64`) | `43.2 MiB` (uni `59.9 MiB`) | `302 ms` | `44.3 MiB` (empty) | `6.6 MiB` |
+| **Extreme InfiniTV** | `v1.9.0` | Tauri / WebView (multi-ABI) | `44.4 MiB` | `141 ms` (shell) | `111.0 MiB` | `38.4 MiB` |
+| **IPTVnator TV shell** | `0.1.0` | TV shell wrapper (multi-ABI) | `26.8 MiB` | `264 ms` | `98.3 MiB` | `29.9 MiB` |
+| **Megacubo** | `v17.8.3` | JS / WebView + helper (`arm64`, translated) | `75.8 MiB` | `372 ms` | `254.7 MiB` (2 PIDs) | `60.3 MiB` |
 
-*\*`IPTV Wiser Pro` launched with an existing cached test playlist loaded (higher native heap than freshly opened `OwnTV`); `Extreme InfiniTV`'s `141 ms` measures its native shell Activity before WebView overhead.*
+### 5. JVM 300,000-item microbenchmark (3-run median, Ryzen 7 5800X, Robolectric SDK 33)
 
-### 2. Full 300,000-item Xtream import (`4 GB` RAM, `71.6 MiB` JSON)
+| Metric | `v1.0.0` (`JsonReader` + Room) | `v1.0.1` (`XtreamJsonScanner` + 50-row batches) | Naive `String` + `JSONArray` (180k movies only, no DB) |
+|---|---|---|---|
+| Payload parsed | `71.6 MB` (300k items) | `71.6 MB` (300k items) | `42.3 MB` (180k items) |
+| Wall-clock time | `2.28 s` (`131,500 items/s`) | **`1.66 s`** (`1,675 / 1,664 / 1,637 ms`, **`180,288 items/s`**) | `350 ms` (parse only, zero DB) |
+| Peak JVM heap delta | `+51 MB` | **`+51 MB`** (`47–51 MB`) | `+319 MB` (6.3× higher) |
+| Final SQLite DB on disk | `51.6 MB` | **`49.4 MB`** | — |
 
-Mock Xtream server over `adb reverse tcp:18080` (`50,000` live / `11.3 MiB`, `180,000` movies / `42.3 MiB`, `70,000` series / `18.0 MiB`, 260 categories):
+Isolated `180k` movie parse-only speed: `android.util.JsonReader` **`484 ms`** vs `XtreamJsonScanner` **`127 ms`** (**3.8× faster**). SQLite query latency: `count()` **`10.4 ms`**, category (`1,500` rows) **`41.1 ms`**, substring search (`180k` movies, `111` hits) **`63.2 ms`**.
 
-| App | Server fetch window | UI ready observed | Peak `TOTAL PSS` | Peak `Java Heap` |
-|---|---|---|---|---|
-| **IPTV Wiser Pro `v1.0.0`** | `2.76 s` (`first REQ` → `/xmltv.php`) | `4.87 s` (`50000 · 180000 · 70000`) | `64.1 MiB` (`65,624 KB`) | `5.7 MiB` (`5,856 KB`) |
-| **IPTVnator TV shell `0.1.0`** | `2.28 s` (`first REQ` → last `DONE`) | `~3.0 s` (`180000 items` at `t=3 s`) | `191.0 MiB` (`195,609 KB`, 3.0×) | `90.3 MiB` (`92,500 KB`, 15.8×) |
-| **Extreme InfiniTV `v1.9.0`** | `0.19 s` (parallel HTTP) | `≤14.7 s` (`get_vod_info` at `14.7 s`, 1st shot at `15 s`) | `170.2 MiB` (`174,284 KB`, 2.7×) | `51.7 MiB` (`52,984 KB`, 9.1×) |
-| **OwnTV `v5.2.3`** | `5.97 s` (VOD backpressure `5.95 s`) | Confirmed synced (`50K · 180K · 70K`) | `384.4 MiB` (`393,597 KB`, 6.0×) | `110.9 MiB` (`113,568 KB`, 19.4×) |
-
-### 3. Constrained low-RAM TV stress test (`1.5 GB` RAM, `2` CPU cores)
-
-Emulator booted with `-memory 1536 -cores 2 -no-snapshot-load` (`MemTotal: 1,503,188 kB`, `MemAvailable: 551,308 kB`, `2` cores), serving `300,000` items (`59.5 MiB` JSON, blank icons) plus `ffmpeg` `720p30` H.264/AAC MPEG-TS (`ch1.ts`, `329 KB`). Scroll smoothness measured via `dumpsys gfxinfo` across 12 rapid vertical swipes on `180,000` movies:
-
-| App | 300k import time | Peak `TOTAL PSS` | Peak `Java Heap` | 180k Movies scroll (`gfxinfo`) | Swap PSS (Movies) | Live `720p30` playback (`ch1`) |
-|---|---|---|---|---|---|---|
-| **IPTV Wiser Pro `v1.0.0`** | `3.12 s` (`re-sync`) | `57.9 MiB` (`59,301 KB`) | `9.4 MiB` (`9,644 KB`) | `0.22%` jank (`1 / 451`), `16/16/16/16 ms` | `0.3 MiB` (during playback) | Played (`96.0 MiB` PSS, `13.0 MiB` Java, `0.52 s` open) |
-| **OwnTV `v5.2.3`** | `7.11 s` (reclaimed at `t=10 s`) | `609.6 MiB` (`624,272 KB`, 10.5×) | `176.0 MiB` (`180,248 KB`, 18.7×) | `2.98%` jank (`9 / 302`), `16/16/16/19 ms` | `9.5 MiB` (`9,701 KB`) | Played (`95.0 MiB` PSS, `15.9 MiB` Java, `0.36 s` open) |
-| **IPTVnator TV shell `0.1.0`** | `2.51 s` (`first REQ` → last `DONE`) | `189.5 MiB` (`194,054 KB`, 3.3×) | `78.1 MiB` (`79,976 KB`, 8.3×) | `1.13%` jank (`5 / 441`), `16/16/16/16 ms` | `0.4 MiB` (`364 KB`) | Browser player error on raw TS at `.m3u8` (`122.9 MiB` PSS) |
-| **Extreme InfiniTV `v1.9.0`** | `0.21 s` HTTP / `≤4 s` UI (`2/3` at `2 s`, done at `4 s`) | `151.3 MiB` (`154,943 KB`, 2.6×) | `48.4 MiB` (`49,548 KB`, 5.1×) | N/A (WebView compositor, `gfxinfo=0`) | `26.0 MiB` (`26,631 KB`) | Not triggered via tap automation |
-
-### 4. JVM microbenchmark (`300,000` items, 3-run median)
-
-AMD Ryzen 7 5800X, Robolectric SDK 33, disk-backed Room/SQLite (`50k` live / `180k` movies / `70k` series = `71.6 MB` JSON):
-
-| Metric | Streaming `JsonReader` + Room (300k items) | Naive `String` + `JSONArray` (180k movies only, no DB) |
-|---|---|---|
-| Total payload parsed | `71.6 MB` (300,000 items) | `42.3 MB` (180,000 items) |
-| Wall-clock time | `2.28 s` (`2,281 / 2,274 / 2,347 ms`, ~`131,500 items/s`) | `350 ms` (parse only, zero DB writes) |
-| Peak JVM heap delta | `+51 MB` (`+49 / +52 / +51 MB`) | `+319 MB` (`+331 / +319 / +317 MB`, 6.3× higher) |
-| Final SQLite DB on disk | `51.6 MB` | — |
-
-SQLite query latency on that 300k DB: `count()` **`10.4 ms`**, category (`1,500` rows) **`41.1 ms`**, substring search (`180k` movies, `111` hits) **`61.8 ms`**.
-
-### 5. Release APK sizes (`IPTV Wiser Pro`)
+### 6. Release APK sizes (`IPTV Wiser Pro v1.0.1`)
 
 | APK | Size |
 |---|---|
@@ -329,7 +342,7 @@ SQLite query latency on that 300k DB: `count()` **`10.4 ms`**, category (`1,500`
 | `app-x86_64-release.apk` | `31.1 MiB` (`32.6 MB`) |
 | `app-universal-release.apk` | `73.1 MiB` (`76.6 MB`) |
 
-*Caveats: Constrained `x86_64` emulator and JVM tests are not a substitute for a physical low-end ARM TV stick; channel-to-channel zapping latency was not cleanly captured across all apps.*
+*Caveats: Constrained `x86_64` emulator and JVM tests are not a substitute for a physical low-end ARM TV stick; `Extreme InfiniTV` showed its pairing screen during the cold-start recording (a logged-in 300k library would be equal or slower).*
 
 </details>
 
