@@ -29,7 +29,7 @@ IPTV Smarters Pro / WHMCS Smarters.
 ### Accounts & playlists
 * Xtream Codes login (`player_api.php`), account validation, expiry / trial / max-connections display
 * M3U playlists by URL or local file (`#EXTM3U` attributes, `#EXTGRP`, `#EXTVLCOPT`, Kodi `|` params)
-* Local Wi-Fi QR transfer (`LocalSetupServer` + pure-Kotlin QR encoder): send Xtream or M3U credentials from a phone browser directly to Android TV (ephemeral port, 60-bit token, 10-min TTL)
+* Local Wi-Fi QR & PIN transfer (`LocalSetupServer` + pure-Kotlin QR encoder): send Xtream or M3U credentials from a phone or PC browser directly to Android TV (4-digit port, 6-digit numeric PIN with lockout, 10-min TTL)
 * Multiple profiles with one-tap switching, account summary and sign-out
 * Per-profile content cache in Room, so switching profiles is instant and offline-browsable
 
@@ -222,7 +222,7 @@ Artifacts: `app-armeabi-v7a-release.apk`, `app-arm64-v8a-release.apk`,
 
 ## Tests
 
-97 JVM tests (`app/src/test`):
+98 JVM tests (`app/src/test`):
 
 * `M3uParserTest` (11) — attributes, quoted commas, `#EXTGRP`, `#EXTVLCOPT`, CRLF/BOM,
   VOD/series detection, 500-channel playlist.
@@ -230,8 +230,7 @@ Artifacts: `app-armeabi-v7a-release.apk`, `app-arm64-v8a-release.apk`,
   `Z`, `YYYY-MM-DD HH:MM:SS`), 2 000-programme guide.
 * `FormatTest` (11) — durations, timezones, URL normalisation, stream/timeshift URL builders,
   zero-rating hiding, adult-name heuristic.
-* `LocalSetupAndQrTest` (3) — local HTTP token/security/submission flow and ISO/IEC 18004 QR
-  matrix generation (V1–V6, EC-M).
+* `LocalSetupAndQrTest` (4) — 4-digit port, 6-digit PIN auth & brute-force lockout, local HTTP submission flow, and ISO/IEC 18004 QR matrix generation (V1–V6, EC-M).
 * `RepositorySyncTest` (10, Robolectric + MockWebServer) — real Room database and real HTTP:
   login, streaming Xtream sync, EPG, base64 short-EPG, catch-up table, VOD info, series
   episodes, favorites, continue-watching, M3U import + sync, profile deletion.

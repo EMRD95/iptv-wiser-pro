@@ -58,19 +58,26 @@ class LocalSetupAndQrTest {
         }
         val port = server.start()
         try {
-            assertTrue(port > 0)
-            assertEquals(12, server.token.length)
+            assertTrue("Port must be at most 4 digits, got $port", port in 1..9999)
+            assertEquals(6, server.token.length)
+            assertTrue("Token must be 6 digits, got ${server.token}", server.token.all { it.isDigit() })
+            assertEquals("http://127.0.0.1:$port", server.shortUrlFor("127.0.0.1"))
+            assertEquals("http://127.0.0.1:$port/?t=${server.token}", server.urlFor("127.0.0.1"))
+            assertEquals(7, server.formattedToken().length)
 
-            // Missing token -> 403
+            // No token -> 200 PIN entry page (for manual PC entry)
             val noToken = open("http://127.0.0.1:$port/")
-            assertEquals(403, noToken.responseCode)
+            assertEquals(200, noToken.responseCode)
+            val pinHtml = noToken.inputStream.bufferedReader().readText()
+            assertTrue(pinHtml.contains("name=\"t\""))
+            assertTrue(pinHtml.contains("123456"))
 
             // Wrong token -> 403
-            val badToken = open("http://127.0.0.1:$port/?t=WRONGTOKEN12")
+            val badToken = open("http://127.0.0.1:$port/?t=000000")
             assertEquals(403, badToken.responseCode)
 
-            // Valid token -> 200 HTML form
-            val okGet = open("http://127.0.0.1:$port/?t=${server.token}")
+            // Valid token (with optional space formatting like "123 456") -> 200 HTML form
+            val okGet = open("http://127.0.0.1:$port/?t=${URLEncoder.encode(server.formattedToken(), "UTF-8")}")
             assertEquals(200, okGet.responseCode)
             val html = okGet.inputStream.bufferedReader().readText()
             assertTrue(html.contains("Xtream Codes"))
@@ -94,6 +101,23 @@ class LocalSetupAndQrTest {
             assertEquals("http://my.iptv:8080", payload.serverUrl)
             assertEquals("alice", payload.username)
             assertEquals("p@ss&1=2", payload.password)
+        } finally {
+            server.stop()
+        }
+    }
+
+    @Test
+    fun localSetupServerLocksOutAfterRepeatedWrongPins() {
+        val server = LocalSetupServer(defaultFrench = false) {}
+        val port = server.start()
+        try {
+            val wrong = if (server.token == "000000") "111111" else "000000"
+            repeat(9) {
+                assertEquals(403, open("http://127.0.0.1:$port/?t=$wrong").responseCode)
+            }
+            // 10th wrong attempt locks the server -> 429 even for valid PIN afterwards.
+            assertEquals(429, open("http://127.0.0.1:$port/?t=$wrong").responseCode)
+            assertEquals(429, open("http://127.0.0.1:$port/?t=${server.token}").responseCode)
         } finally {
             server.stop()
         }

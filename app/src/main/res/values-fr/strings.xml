@@ -37,10 +37,11 @@
     <string name="field_epg_url">URL EPG (facultatif)</string>
     <string name="action_sign_in">Se connecter</string>
     <string name="action_use_demo">Charger la playlist de démo</string>
-    <string name="local_setup_button">Envoyer depuis le téléphone</string>
-    <string name="local_setup_title">Envoyer depuis votre téléphone</string>
-    <string name="local_setup_instructions">Connectez votre téléphone au même Wi-Fi, scannez le QR code ou ouvrez l\'adresse ci-dessous, puis envoyez vos identifiants Xtream ou M3U.</string>
-    <string name="local_setup_waiting">En attente du téléphone…</string>
+    <string name="local_setup_button">Envoyer depuis téléphone / PC</string>
+    <string name="local_setup_title">Envoyer depuis un téléphone ou PC</string>
+    <string name="local_setup_instructions">Connectez-vous au même Wi-Fi, scannez le QR code — ou ouvrez l\'adresse ci-dessous dans un navigateur et entrez le code à 6 chiffres.</string>
+    <string name="local_setup_code_label">Code à 6 chiffres (saisie manuelle)</string>
+    <string name="local_setup_waiting">En attente de l\'appareil…</string>
     <string name="local_setup_received">Identifiants reçus — connexion…</string>
     <string name="local_setup_no_wifi">Aucun réseau Wi-Fi ou Ethernet local détecté. Connectez l\'appareil au réseau local puis réessayez.</string>
     <string name="local_setup_server_error">Impossible de démarrer le serveur local.</string>

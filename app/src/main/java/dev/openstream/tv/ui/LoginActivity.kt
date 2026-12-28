@@ -270,9 +270,11 @@ class LoginActivity : AppCompatActivity() {
         localServer = server
 
         fun renderEndpoint() {
-            val url = server.urlFor(ips[ipIndex])
-            dbind.setupUrl.text = url
-            val bmp = runCatching { QrCode.toBitmap(url, modulePx = 8, quietZone = 4) }.getOrNull()
+            val ip = ips[ipIndex]
+            dbind.setupUrl.text = server.shortUrlFor(ip)
+            dbind.setupPin.text = server.formattedToken()
+            val qrUrl = server.urlFor(ip)
+            val bmp = runCatching { QrCode.toBitmap(qrUrl, modulePx = 8, quietZone = 4) }.getOrNull()
             dbind.qrImage.setImageBitmap(bmp)
         }
         renderEndpoint()

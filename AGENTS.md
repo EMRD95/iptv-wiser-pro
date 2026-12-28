@@ -16,7 +16,7 @@ app/src/main/java/dev/openstream/tv/
 │   ├── db/                   Db.kt (Room entities, DAOs, AppDatabase, category hide/position, EPG EXISTS queries)
 │   ├── prefs/                AppPrefs.kt (typed SharedPreferences; mpv default for live/movies/series)
 │   ├── repo/                 ContentRepository.kt (sync, pagination, transactions), TmdbRepository.kt
-│   └── transfer/             LocalSetupServer.kt (ephemeral LAN HTTP + 60-bit token for TV QR setup)
+│   └── transfer/             LocalSetupServer.kt (LAN HTTP on 4-digit port + 6-digit PIN with lockout for phone/PC setup)
 ├── notifications/            NotificationHelper.kt, Reminders.kt (AlarmManager + boot receiver)
 ├── ui/
 │   ├── SystemBars.kt         applyEdgeToEdgeInsets() / applyCutoutInsets() (Android 15/16)

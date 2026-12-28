@@ -27,10 +27,11 @@
     <string name="action_import_file">Import file</string>
     <string name="action_choose_file">Choose m3u file</string>
     <string name="action_use_demo">Load demo playlist</string>
-    <string name="local_setup_button">Send from phone</string>
-    <string name="local_setup_title">Send credentials from your phone</string>
-    <string name="local_setup_instructions">Connect your phone to the same Wi-Fi, scan the QR code or open the address below, then send your Xtream or M3U credentials.</string>
-    <string name="local_setup_waiting">Waiting for your phone…</string>
+    <string name="local_setup_button">Send from phone / PC</string>
+    <string name="local_setup_title">Send credentials from a phone or PC</string>
+    <string name="local_setup_instructions">Connect to the same Wi-Fi, then scan the QR code — or open the address below in a browser and enter the 6-digit code.</string>
+    <string name="local_setup_code_label">6-digit code (for manual entry)</string>
+    <string name="local_setup_waiting">Waiting for your device…</string>
     <string name="local_setup_received">Credentials received — signing in…</string>
     <string name="local_setup_no_wifi">No local Wi-Fi or Ethernet network detected. Connect to a local network and try again.</string>
     <string name="local_setup_server_error">Could not start the local server.</string>

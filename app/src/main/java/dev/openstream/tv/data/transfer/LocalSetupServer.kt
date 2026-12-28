@@ -16,6 +16,7 @@ import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 sealed class TransferPayload {
     data class Xtream(
@@ -34,8 +35,11 @@ sealed class TransferPayload {
 
 /**
  * Ephemeral LAN-only HTTP server allowing users to send Xtream Codes or M3U credentials from a
- * phone browser straight to Android TV. Bound to an ephemeral port and protected by a one-time
- * 60-bit random token checked in constant time on every request. Never logs credentials or tokens.
+ * phone or PC browser straight to Android TV. Binds to a 4-digit port (2000–9999) and protects
+ * access with a 6-digit numeric PIN checked in constant time with brute-force lockout:
+ * - Scanning the QR code opens `/?t=XXXXXX` straight into the credentials form.
+ * - Typing `http://IP:PORT` on a PC opens a clean 6-digit code prompt first.
+ * Never logs credentials or PINs.
  */
 class LocalSetupServer(
     private val defaultFrench: Boolean = Locale.getDefault().language.startsWith("fr"),
@@ -49,6 +53,7 @@ class LocalSetupServer(
         Thread(r, "local-setup-http").apply { isDaemon = true }
     }
     private val running = AtomicBoolean(false)
+    private val failedAttempts = AtomicInteger(0)
 
     val token: String = generateToken()
     var port: Int = 0
@@ -56,10 +61,7 @@ class LocalSetupServer(
 
     fun start(): Int {
         if (running.get()) return port
-        val ss = ServerSocket(0).apply {
-            soTimeout = 1000
-            reuseAddress = true
-        }
+        val ss = bindShortPort()
         serverSocket = ss
         port = ss.localPort
         running.set(true)
@@ -87,7 +89,14 @@ class LocalSetupServer(
         return port
     }
 
+    /** Short address for typing manually in a PC or phone browser (`http://192.168.1.42:4821`). */
+    fun shortUrlFor(ip: String): String = "http://$ip:$port"
+
+    /** Full URL embedded in the QR code so scanning skips the 6-digit PIN prompt. */
     fun urlFor(ip: String): String = "http://$ip:$port/?t=$token"
+
+    /** Displays the 6-digit PIN grouped as `123 456` for easy reading from a TV screen. */
+    fun formattedToken(): String = "${token.substring(0, 3)} ${token.substring(3, 6)}"
 
     fun stop() {
         if (!running.getAndSet(false)) return
@@ -132,13 +141,32 @@ class LocalSetupServer(
 
             when {
                 method == "GET" && path == "/" -> {
-                    if (!validToken(query["t"])) {
-                        writeResponse(output, 403, "Forbidden", "text/html; charset=utf-8", errorHtml(fr, if (fr) "Lien invalide ou expiré. Rescannez le QR code sur la TV." else "Invalid or expired link. Please rescan the QR code on your TV."))
+                    if (isLocked()) {
+                        writeResponse(output, 429, "Too Many Requests", "text/html; charset=utf-8", lockedHtml(fr))
+                        return
+                    }
+                    val supplied = query["t"]
+                    if (supplied.isNullOrBlank()) {
+                        // Manual browser entry (e.g. PC): ask for the 6-digit code shown on TV.
+                        writeResponse(output, 200, "OK", "text/html; charset=utf-8", pinHtml(fr, null))
+                        return
+                    }
+                    if (!verifyAndTrackToken(supplied)) {
+                        val code = if (isLocked()) 429 else 403
+                        val html = if (isLocked()) lockedHtml(fr) else pinHtml(
+                            fr,
+                            if (fr) "Code invalide. Vérifiez le code à 6 chiffres affiché sur la TV." else "Invalid code. Check the 6-digit code shown on your TV."
+                        )
+                        writeResponse(output, code, if (code == 429) "Too Many Requests" else "Forbidden", "text/html; charset=utf-8", html)
                         return
                     }
                     writeResponse(output, 200, "OK", "text/html; charset=utf-8", formHtml(token, fr))
                 }
                 method == "POST" && path == "/submit" -> {
+                    if (isLocked()) {
+                        writeResponse(output, 429, "Too Many Requests", "text/html; charset=utf-8", lockedHtml(fr))
+                        return
+                    }
                     val contentLength = headers["content-length"]?.toIntOrNull() ?: 0
                     if (contentLength < 0 || contentLength > MAX_BODY_BYTES) {
                         writeResponse(output, 413, "Payload Too Large", "text/plain; charset=utf-8", "Payload too large")
@@ -150,8 +178,14 @@ class LocalSetupServer(
                     }
                     val form = parseFormEncoded(String(bodyBytes, StandardCharsets.UTF_8))
                     val suppliedToken = query["t"] ?: form["t"]
-                    if (!validToken(suppliedToken)) {
-                        writeResponse(output, 403, "Forbidden", "text/html; charset=utf-8", errorHtml(fr, if (fr) "Jeton invalide." else "Invalid token."))
+                    if (!verifyAndTrackToken(suppliedToken)) {
+                        val code = if (isLocked()) 429 else 403
+                        val msg = if (isLocked()) {
+                            if (fr) "Trop de tentatives. Fermez et rouvrez la fenêtre sur la TV." else "Too many attempts. Close and reopen the dialog on your TV."
+                        } else {
+                            if (fr) "Code invalide." else "Invalid code."
+                        }
+                        writeResponse(output, code, if (code == 429) "Too Many Requests" else "Forbidden", "text/html; charset=utf-8", errorHtml(fr, msg))
                         return
                     }
                     val payload = parsePayload(form)
@@ -175,10 +209,24 @@ class LocalSetupServer(
         }
     }
 
+    private fun isLocked(): Boolean = failedAttempts.get() >= MAX_FAILED_ATTEMPTS
+
+    private fun verifyAndTrackToken(supplied: String?): Boolean {
+        if (isLocked()) return false
+        val ok = validToken(supplied)
+        if (!ok) {
+            failedAttempts.incrementAndGet()
+        } else {
+            failedAttempts.set(0)
+        }
+        return ok
+    }
+
     private fun validToken(supplied: String?): Boolean {
         if (supplied.isNullOrBlank()) return false
+        val cleaned = supplied.trim().replace(" ", "").replace("-", "")
         val expectedBytes = token.toByteArray(StandardCharsets.UTF_8)
-        val actualBytes = supplied.trim().toByteArray(StandardCharsets.UTF_8)
+        val actualBytes = cleaned.toByteArray(StandardCharsets.UTF_8)
         return MessageDigest.isEqual(expectedBytes, actualBytes)
     }
 
@@ -208,13 +256,33 @@ class LocalSetupServer(
     companion object {
         private const val MAX_HEADER_BYTES = 8192
         private const val MAX_BODY_BYTES = 16384
-        private const val TOKEN_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
-        private const val TOKEN_LENGTH = 12
+        private const val MAX_FAILED_ATTEMPTS = 10
+        private const val MIN_SHORT_PORT = 2000
+        private const val MAX_SHORT_PORT = 9999
+        private const val TOKEN_LENGTH = 6
 
         fun generateToken(): String {
+            val code = SecureRandom().nextInt(1_000_000)
+            return String.format(Locale.US, "%0${TOKEN_LENGTH}d", code)
+        }
+
+        private fun bindShortPort(): ServerSocket {
             val rng = SecureRandom()
-            return buildString(TOKEN_LENGTH) {
-                repeat(TOKEN_LENGTH) { append(TOKEN_ALPHABET[rng.nextInt(TOKEN_ALPHABET.length)]) }
+            val span = MAX_SHORT_PORT - MIN_SHORT_PORT + 1
+            repeat(40) {
+                val candidate = MIN_SHORT_PORT + rng.nextInt(span)
+                try {
+                    return ServerSocket(candidate).apply {
+                        soTimeout = 1000
+                        reuseAddress = true
+                    }
+                } catch (_: Exception) {
+                    // Port already in use — try another 4-digit port.
+                }
+            }
+            return ServerSocket(0).apply {
+                soTimeout = 1000
+                reuseAddress = true
             }
         }
 
@@ -343,6 +411,31 @@ input:focus{outline:none;border-color:#7C6CFF}
 .hide{display:none}
 .foot{margin-top:16px;text-align:center;font-size:11px;color:#64748B}
 </style></head><body><div class="card">$body</div></body></html>"""
+
+        private fun pinHtml(fr: Boolean, errorMsg: String?): String {
+            val title = "IPTV Wiser Pro"
+            val sub = if (fr) "Entrez le code à 6 chiffres affiché sur votre TV" else "Enter the 6-digit code shown on your TV"
+            val lCode = if (fr) "Code à 6 chiffres" else "6-digit code"
+            val lBtn = if (fr) "Continuer" else "Continue"
+            val foot = if (fr) "Connexion locale directe sur votre Wi-Fi · rien n'est envoyé sur Internet." else "Direct local Wi-Fi transfer · nothing leaves your network."
+            val errBlock = if (!errorMsg.isNullOrBlank()) "<p class=\"err\" style=\"margin:10px 0 0\">${escAttr(errorMsg)}</p>" else ""
+            val body = """
+<h1>$title</h1>
+<p class="sub">$sub</p>
+<form method="get" action="/">
+  <label for="t">$lCode</label>
+  <input id="t" name="t" type="text" inputmode="numeric" pattern="[0-9\s\-]{6,9}" maxlength="9" autocomplete="one-time-code" placeholder="123456" style="font-size:24px;letter-spacing:6px;text-align:center;font-weight:700" autofocus required>
+  $errBlock
+  <button type="submit" class="btn">$lBtn</button>
+</form>
+<div class="foot">$foot</div>"""
+            return pageShell(title, body)
+        }
+
+        private fun lockedHtml(fr: Boolean): String {
+            val msg = if (fr) "Trop de tentatives. Fermez et rouvrez la fenêtre sur la TV pour obtenir un nouveau code." else "Too many attempts. Close and reopen the dialog on your TV to get a new code."
+            return errorHtml(fr, msg)
+        }
 
         private fun formHtml(token: String, fr: Boolean): String {
             val title = "IPTV Wiser Pro"
