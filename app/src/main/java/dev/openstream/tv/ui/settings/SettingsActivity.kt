@@ -212,8 +212,7 @@ class SettingsActivity : AppCompatActivity() {
                 SettingRow.Action("sign_out", getString(R.string.account_logout))
             )
             SECTION_LANGUAGE -> listOf(
-                SettingRow.Value("app_language", getString(R.string.settings_language_app), appLanguageLabel()),
-                SettingRow.Action("app_language_note", getString(R.string.settings_language_note))
+                SettingRow.Value("app_language", getString(R.string.settings_language_app), appLanguageLabel())
             )
             SECTION_METADATA -> listOf(
                 SettingRow.Toggle("tmdb_enabled", getString(R.string.settings_tmdb_enable), getString(R.string.settings_tmdb_enable_summary), prefs.tmdbEnabled),
@@ -360,7 +359,6 @@ class SettingsActivity : AppCompatActivity() {
                 refresh()
             }
             "app_language" -> pickLanguage()
-            "app_language_note" -> Dialogs.info(this, getString(R.string.settings_language), getString(R.string.settings_language_note_body))
             "tmdb_test" -> testTmdb()
             "tmdb_clear" -> lifecycleScope.launch {
                 container.tmdb.clearCache()

@@ -192,8 +192,6 @@
     <string name="settings_language">Language</string>
     <string name="settings_language_app">App language</string>
     <string name="settings_language_system">System default</string>
-    <string name="settings_language_note">Missing translations fall back to English. A new language only needs a values-&lt;code&gt;/strings.xml file.</string>
-    <string name="settings_language_note_body">The interface is translated in 16 languages. Untranslated strings fall back to English.\n\nTo add a language, copy res/values/strings.xml to res/values-&lt;code&gt;/strings.xml, translate the strings and add the language code to dev.openstream.tv.util.Languages.</string>
     <string name="settings_metadata">Metadata (TMDB)</string>
     <string name="settings_metadata_summary">Posters, overview, cast, trailer, localized titles</string>
     <string name="settings_tmdb_enable">Enable TMDB metadata</string>

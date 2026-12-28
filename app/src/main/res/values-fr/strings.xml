@@ -365,8 +365,6 @@
     <string name="settings_epg_url">URL EPG personnalisée</string>
     <string name="settings_epg_url_summary">XMLTV (xmltv.php ou .xml / .xml.gz)</string>
     <string name="settings_general_summary">Playlist, mises à jour, cache</string>
-    <string name="settings_language_note">Les traductions manquantes retombent sur l\'anglais. Pour ajouter une langue, il suffit d\'un fichier values-&lt;code&gt;/strings.xml.</string>
-    <string name="settings_language_note_body">Le français et l\'anglais sont traduits à 100 %. Les autres langues ont des traductions partielles avec repli sur l\'anglais.\n\nPour ajouter une langue, copie res/values/strings.xml vers res/values-&lt;code&gt;/strings.xml et ajoute son code dans dev.openstream.tv.util.Languages.</string>
     <string name="settings_license">Open source · %1$s</string>
     <string name="settings_metadata_summary">Affiches, synopsis, casting, bande-annonce, titres localisés</string>
     <string name="settings_notifications">Notifications de rappel TV</string>
