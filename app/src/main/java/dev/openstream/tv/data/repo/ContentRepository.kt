@@ -417,7 +417,6 @@ class ContentRepository(
                 val livePos = IntArray(INSERT_BATCH_SIZE)
                 var batchIdx = 0
                 try {
-                    sqlDb.execSQL("PRAGMA cache_size = -16384")
                     for (f in files) {
                         XtreamJsonScanner.scanLiveArray(f) { streamId, name, icon, epgChannelId, categoryId, num, tvArchive, tvArchiveDuration, added, isAdult ->
                             val b = batchIdx * LIVE_COLS
@@ -485,7 +484,6 @@ class ContentRepository(
                 } finally {
                     stmtBatch.close()
                     stmt.close()
-                    runCatching { sqlDb.execSQL("PRAGMA cache_size = -2000") }
                 }
             }
             return inserted
@@ -563,7 +561,6 @@ class ContentRepository(
                 val movieAdult = BooleanArray(INSERT_BATCH_SIZE)
                 var batchIdx = 0
                 try {
-                    sqlDb.execSQL("PRAGMA cache_size = -16384")
                     for (f in files) {
                         XtreamJsonScanner.scanMovieArray(f) { streamId, name, icon, categoryId, ext, rating, added, tmdbId, num, isAdult ->
                             val b = batchIdx * MOVIE_COLS
@@ -630,7 +627,6 @@ class ContentRepository(
                 } finally {
                     stmtBatch.close()
                     stmt.close()
-                    runCatching { sqlDb.execSQL("PRAGMA cache_size = -2000") }
                 }
             }
             return inserted
@@ -723,7 +719,6 @@ class ContentRepository(
                 val serAdult = BooleanArray(INSERT_BATCH_SIZE)
                 var batchIdx = 0
                 try {
-                    sqlDb.execSQL("PRAGMA cache_size = -16384")
                     for (f in files) {
                         XtreamJsonScanner.scanSeriesArray(f) { seriesId, name, cover, categoryId, plot, cast, director, genre, releaseDate, lastModified, rating, backdrop, youtubeTrailer, episodeRunTime, tmdbId, num, isAdult ->
                             val b = batchIdx * SERIES_COLS
@@ -813,7 +808,6 @@ class ContentRepository(
                 } finally {
                     stmtBatch.close()
                     stmt.close()
-                    runCatching { sqlDb.execSQL("PRAGMA cache_size = -2000") }
                 }
             }
             return inserted
