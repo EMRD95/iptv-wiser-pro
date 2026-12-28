@@ -86,6 +86,8 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
         private const val PIP_CMD_PLAY_PAUSE = 1
         private const val PIP_CMD_NEXT = 2
         private const val CENTER_MUTE_HOLD_MS = 2_500L
+        private const val ACTION_VOLUME_CHANGED = "android.media.VOLUME_CHANGED_ACTION"
+        private const val EXTRA_VOLUME_STREAM_TYPE = "android.media.EXTRA_VOLUME_STREAM_TYPE"
 
         fun intent(
             ctx: Context,
@@ -159,6 +161,8 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
     private var randomScopeAll: Boolean = false
     private val shuffleQueue = ShuffleQueue()
     private val allShuffleQueue = ShuffleQueue()
+    private val randomTimeline = ArrayList<LiveStreamEntity>()
+    private var randomCursor: Int = -1
     private var allLiveCount: Int = 0
     private var lastAllOffset: Int = -1
     private var portraitMode: Boolean = false
@@ -170,7 +174,13 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
     private var prevPeek: Pair<LiveStreamEntity, Int>? = null
     private var activePeekDir: Int = 0
     private var pipReceiverRegistered = false
+    private var volumeObserversRegistered = false
     private var inPipMode = false
+    private var mutedAtMs = 0L
+    private var mutedStreamVolume = -1
+    private val audioManager by lazy {
+        getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
+    }
 
     private val pipReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -178,6 +188,30 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
             when (intent.getIntExtra(EXTRA_PIP_CMD, 0)) {
                 PIP_CMD_PLAY_PAUSE -> togglePlayPause()
                 PIP_CMD_NEXT -> if (isLive) playSibling(1)
+            }
+        }
+    }
+
+    // Android TV remotes (especially HDMI-CEC / Bluetooth soundbars) often intercept Volume +/-
+    // in SystemUI before dispatchKeyEvent(), so observe both system volume broadcast and Settings.
+    private val volumeReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != ACTION_VOLUME_CHANGED) return
+            val streamType = intent.getIntExtra(EXTRA_VOLUME_STREAM_TYPE, -1)
+            if (streamType != android.media.AudioManager.STREAM_MUSIC) return
+            if (muted && android.os.SystemClock.elapsedRealtime() - mutedAtMs > 250L) {
+                setMuted(false, showToast = true)
+            }
+        }
+    }
+
+    private val volumeObserver = object : android.database.ContentObserver(Handler(Looper.getMainLooper())) {
+        override fun onChange(selfChange: Boolean) {
+            if (!muted || mutedStreamVolume < 0) return
+            if (android.os.SystemClock.elapsedRealtime() - mutedAtMs <= 250L) return
+            val cur = runCatching { audioManager.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) }.getOrDefault(mutedStreamVolume)
+            if (cur != mutedStreamVolume) {
+                setMuted(false, showToast = true)
             }
         }
     }
@@ -365,6 +399,7 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
                         randomScopeAll = true
                     }
                     currentChannelIndex = liveChannels.indexOfFirst { it.streamId == streamId }.coerceAtLeast(0)
+                    if (randomMode) seedRandomOrigin()
                     prefetchAdjacentPeeks()
                 }
                 b.title.text = titleText
@@ -1026,9 +1061,44 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
         }
     }
 
+    private fun registerVolumeObservers() {
+        if (volumeObserversRegistered) return
+        volumeObserversRegistered = true
+        runCatching {
+            ContextCompat.registerReceiver(
+                this,
+                volumeReceiver,
+                IntentFilter(ACTION_VOLUME_CHANGED),
+                ContextCompat.RECEIVER_EXPORTED
+            )
+        }
+        runCatching {
+            contentResolver.registerContentObserver(
+                android.provider.Settings.System.CONTENT_URI,
+                true,
+                volumeObserver
+            )
+        }
+    }
+
+    private fun unregisterVolumeObservers() {
+        if (!volumeObserversRegistered) return
+        volumeObserversRegistered = false
+        runCatching { unregisterReceiver(volumeReceiver) }
+        runCatching { contentResolver.unregisterContentObserver(volumeObserver) }
+    }
+
     private fun setMuted(value: Boolean, showToast: Boolean = true) {
         if (muted == value) return
         muted = value
+        if (value) {
+            mutedAtMs = android.os.SystemClock.elapsedRealtime()
+            mutedStreamVolume = runCatching {
+                audioManager.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)
+            }.getOrDefault(-1)
+        } else {
+            mutedStreamVolume = -1
+        }
         engine?.setMuted(value)
         updateStatusHud()
         if (showToast) {
@@ -1110,29 +1180,94 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
         )
     }
 
+    private fun currentLiveEntity(): LiveStreamEntity? {
+        if (streamId.isBlank()) return null
+        return liveChannels.firstOrNull { it.streamId == streamId }
+            ?: LiveStreamEntity(
+                profileId = profileId,
+                streamId = streamId,
+                name = titleText,
+                icon = iconUrl,
+                epgChannelId = epgChannelId,
+                categoryId = categoryId,
+                url = directUrl
+            )
+    }
+
+    private fun seedRandomOrigin() {
+        if (randomTimeline.isNotEmpty()) return
+        currentLiveEntity()?.let {
+            randomTimeline.add(it)
+            randomCursor = 0
+        }
+    }
+
+    private fun recordRandomForward(ch: LiveStreamEntity) {
+        if (randomCursor >= 0 && randomCursor < randomTimeline.lastIndex &&
+            randomTimeline[randomCursor + 1].streamId == ch.streamId
+        ) {
+            randomCursor++
+            return
+        }
+        if (randomCursor >= 0 && randomTimeline.getOrNull(randomCursor)?.streamId == ch.streamId) {
+            return
+        }
+        if (randomCursor >= 0 && randomCursor < randomTimeline.lastIndex) {
+            randomTimeline.subList(randomCursor + 1, randomTimeline.size).clear()
+        }
+        randomTimeline.add(ch)
+        if (randomTimeline.size > 200) {
+            randomTimeline.removeAt(0)
+        }
+        randomCursor = randomTimeline.lastIndex
+    }
+
     private fun prefetchAdjacentPeeks() {
         if (!isLive) return
         peekJob?.cancel()
+        val snapMode = randomMode
+        val snapScopeAll = randomScopeAll
+        val snapCursor = randomCursor
+        val snapTimelineSize = randomTimeline.size
+        val snapChannelIdx = currentChannelIndex
+        val snapStreamId = streamId
+        val snapPrev = if (snapMode && snapCursor > 0 && snapCursor - 1 < snapTimelineSize) {
+            randomTimeline[snapCursor - 1] to (snapCursor - 1)
+        } else null
+        val snapFwd = if (snapMode && snapCursor >= 0 && snapCursor < snapTimelineSize - 1) {
+            randomTimeline[snapCursor + 1] to (snapCursor + 1)
+        } else null
         peekJob = lifecycleScope.launch {
             val (nxt, prv, total) = withContext(Dispatchers.IO) {
-                if (randomMode && randomScopeAll) {
-                    val epgOnly = prefs.hideLiveWithoutEpg
-                    val count = if (allLiveCount > 0) allLiveCount else dev.openstream.tv.ui.live.LiveEpgFilter.count(db, profileId, epgOnly)
-                    if (count <= 1) return@withContext Triple(null, null, count)
-                    val nextOff = allShuffleQueue.peekNext(count, lastAllOffset)
-                    val prevOff = allShuffleQueue.peekPrev() ?: allShuffleQueue.peekNext(count, lastAllOffset)
-                    val n = dev.openstream.tv.ui.live.LiveEpgFilter.streamAtOffset(db, profileId, nextOff, epgOnly)?.let { it to nextOff }
-                    val p = dev.openstream.tv.ui.live.LiveEpgFilter.streamAtOffset(db, profileId, prevOff, epgOnly)?.let { it to prevOff }
-                    Triple(n, p, count)
+                if (snapMode) {
+                    if (snapFwd != null) {
+                        Triple(snapFwd, snapPrev, allLiveCount)
+                    } else if (snapScopeAll) {
+                        val epgOnly = prefs.hideLiveWithoutEpg
+                        val count = if (allLiveCount > 0) allLiveCount else dev.openstream.tv.ui.live.LiveEpgFilter.count(db, profileId, epgOnly)
+                        if (count <= 1) return@withContext Triple(null, snapPrev, count)
+                        val nextOff = allShuffleQueue.peekNext(count, lastAllOffset)
+                        val n = dev.openstream.tv.ui.live.LiveEpgFilter.streamAtOffset(db, profileId, nextOff, epgOnly)?.let { it to nextOff }
+                        Triple(n, snapPrev, count)
+                    } else {
+                        val list = liveChannels
+                        if (list.size <= 1) return@withContext Triple(null, snapPrev, allLiveCount)
+                        val nextIdx = shuffleQueue.peekNext(list.size, snapChannelIdx)
+                        Triple(list.getOrNull(nextIdx)?.let { it to nextIdx }, snapPrev, allLiveCount)
+                    }
                 } else {
                     val list = liveChannels
                     if (list.size <= 1) return@withContext Triple(null, null, allLiveCount)
-                    val nextIdx = if (randomMode) shuffleQueue.peekNext(list.size, currentChannelIndex)
-                    else nextChannelIndex(currentChannelIndex, 1, list.size)
-                    val prevIdx = if (randomMode) shuffleQueue.peekPrev() ?: nextChannelIndex(currentChannelIndex, -1, list.size)
-                    else nextChannelIndex(currentChannelIndex, -1, list.size)
+                    val nextIdx = nextChannelIndex(snapChannelIdx, 1, list.size)
+                    val prevIdx = nextChannelIndex(snapChannelIdx, -1, list.size)
                     Triple(list.getOrNull(nextIdx)?.let { it to nextIdx }, list.getOrNull(prevIdx)?.let { it to prevIdx }, allLiveCount)
                 }
+            }
+            if (snapMode != randomMode || snapScopeAll != randomScopeAll ||
+                snapCursor != randomCursor || snapTimelineSize != randomTimeline.size ||
+                (snapStreamId != streamId && !transitionActive)
+            ) {
+                return@launch
             }
             allLiveCount = total
             nextPeek = nxt
@@ -1194,7 +1329,7 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
             .start()
     }
 
-    private fun commitVerticalSwipe(dir: Int, alreadyDragging: Boolean) {
+    private fun commitVerticalSwipe(dir: Int, alreadyDragging: Boolean, commitHistory: Boolean = true) {
         val peek = if (dir > 0) nextPeek else prevPeek
         if (peek == null) {
             // Fall back to async lookup if peek wasn't ready yet.
@@ -1233,24 +1368,30 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
             .withEndAction {
                 // Opaque card now covers the screen: reset videoContainer silently behind it and start new stream.
                 b.videoContainer.translationY = 0f
-                if (randomMode && randomScopeAll) {
-                    if (dir > 0) {
-                        allShuffleQueue.commit(allLiveCount, targetIdx, lastAllOffset)
-                    } else {
-                        allShuffleQueue.prev()
-                    }
-                    lastAllOffset = targetIdx
-                } else {
+                if (commitHistory) {
                     if (randomMode) {
-                        if (dir > 0) {
-                            shuffleQueue.commit(liveChannels.size, targetIdx, currentChannelIndex)
+                        if (dir < 0) {
+                            if (randomCursor > 0) randomCursor--
                         } else {
-                            shuffleQueue.prev()
+                            val replayingHistory = randomCursor >= 0 && randomCursor < randomTimeline.lastIndex
+                            if (!replayingHistory) {
+                                if (randomScopeAll) {
+                                    allShuffleQueue.commit(allLiveCount, targetIdx, lastAllOffset)
+                                    lastAllOffset = targetIdx
+                                } else {
+                                    shuffleQueue.commit(liveChannels.size, targetIdx, currentChannelIndex)
+                                    currentChannelIndex = targetIdx
+                                }
+                            }
+                            recordRandomForward(targetCh)
                         }
+                    } else {
+                        currentChannelIndex = targetIdx
                     }
-                    currentChannelIndex = targetIdx
                 }
-                switchToChannel(targetCh, animate = false)
+                val localIdx = liveChannels.indexOfFirst { it.streamId == targetCh.streamId }
+                if (localIdx >= 0) currentChannelIndex = localIdx
+                switchToChannel(targetCh, animate = false, direction = dir)
                 prefetchAdjacentPeeks()
 
                 val reveal = Runnable { finishChannelTransition() }
@@ -1298,8 +1439,31 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
         // Use pre-fetched peek when available so buttons, D-pad, and swipes share the same smooth motion.
         val readyPeek = if (direction > 0) nextPeek else prevPeek
         if (readyPeek != null && !inPipMode) {
-            commitVerticalSwipe(direction, alreadyDragging = false)
+            commitVerticalSwipe(direction, alreadyDragging = false, commitHistory = true)
             return
+        }
+
+        // Handle random history navigation (back and forward replay) uniformly for both scopes.
+        if (randomMode) {
+            seedRandomOrigin()
+            if (direction < 0) {
+                if (randomCursor <= 0) {
+                    finishChannelTransition()
+                    return
+                }
+                randomCursor--
+                val back = randomTimeline[randomCursor]
+                switchToChannel(back, animate = !inPipMode, direction = -1)
+                prefetchAdjacentPeeks()
+                return
+            }
+            if (randomCursor >= 0 && randomCursor < randomTimeline.lastIndex) {
+                randomCursor++
+                val fwd = randomTimeline[randomCursor]
+                switchToChannel(fwd, animate = !inPipMode, direction = 1)
+                prefetchAdjacentPeeks()
+                return
+            }
         }
 
         // Uniform random across ALL channels in the database (zero 1500-channel cap, zero category clustering).
@@ -1310,17 +1474,14 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
                     val epgOnly = prefs.hideLiveWithoutEpg
                     val count = if (allLiveCount > 0) allLiveCount else dev.openstream.tv.ui.live.LiveEpgFilter.count(db, profileId, epgOnly)
                     if (count <= 0) return@withContext null to 0
-                    val offset = if (direction > 0) {
-                        allShuffleQueue.next(count, lastAllOffset)
-                    } else {
-                        allShuffleQueue.prev() ?: allShuffleQueue.next(count, lastAllOffset)
-                    }
+                    val offset = allShuffleQueue.next(count, lastAllOffset)
                     lastAllOffset = offset
                     dev.openstream.tv.ui.live.LiveEpgFilter.streamAtOffset(db, profileId, offset, epgOnly) to count
                 }
                 allLiveCount = total
                 if (picked != null && picked.streamId != streamId) {
-                    switchToChannel(picked, animate = !inPipMode, direction = direction)
+                    recordRandomForward(picked)
+                    switchToChannel(picked, animate = !inPipMode, direction = 1)
                     prefetchAdjacentPeeks()
                 } else {
                     finishChannelTransition()
@@ -1331,11 +1492,7 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
 
         if (liveChannels.isEmpty()) return
         val nextIdx = if (randomMode && liveChannels.size > 1) {
-            if (direction > 0) {
-                shuffleQueue.next(liveChannels.size, currentChannelIndex)
-            } else {
-                shuffleQueue.prev() ?: nextChannelIndex(currentChannelIndex, -1, liveChannels.size)
-            }
+            shuffleQueue.next(liveChannels.size, currentChannelIndex)
         } else {
             nextChannelIndex(currentChannelIndex, direction, liveChannels.size)
         }
@@ -1344,18 +1501,25 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
             return
         }
         currentChannelIndex = nextIdx
-        switchToChannel(liveChannels[nextIdx], animate = !inPipMode, direction = direction)
+        val target = liveChannels[nextIdx]
+        if (randomMode) recordRandomForward(target)
+        switchToChannel(target, animate = !inPipMode, direction = direction)
         prefetchAdjacentPeeks()
     }
 
     private fun toggleRandomMode() {
+        peekJob?.cancel()
+        zapJob?.cancel()
         randomMode = !randomMode
         shuffleQueue.reset()
         allShuffleQueue.reset()
+        randomTimeline.clear()
+        randomCursor = -1
         nextPeek = null
         prevPeek = null
         updateRandomIcon()
         if (randomMode) {
+            seedRandomOrigin()
             val msg = if (randomScopeAll && allLiveCount > 0) {
                 getString(R.string.player_random_on_all, allLiveCount)
             } else {
@@ -1364,6 +1528,8 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
             ToastHelper.show(this, msg)
             playSibling(1)
         } else {
+            val localIdx = liveChannels.indexOfFirst { it.streamId == streamId }
+            if (localIdx >= 0) currentChannelIndex = localIdx
             ToastHelper.show(this, getString(R.string.player_random_off))
             prefetchAdjacentPeeks()
         }
@@ -1389,10 +1555,14 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
                 getString(R.string.player_random_scope_all_count, total)
             )
             Dialogs.list(this@PlayerActivity, getString(R.string.player_random_scope_title), options, if (randomScopeAll) 1 else 0) { idx ->
+                peekJob?.cancel()
+                zapJob?.cancel()
                 val wantAll = idx == 1
                 randomScopeAll = wantAll
                 shuffleQueue.reset()
                 allShuffleQueue.reset()
+                randomTimeline.clear()
+                randomCursor = -1
                 lastAllOffset = -1
                 nextPeek = null
                 prevPeek = null
@@ -1400,6 +1570,7 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
                     randomMode = true
                     updateRandomIcon()
                 }
+                seedRandomOrigin()
                 playSibling(1)
             }
         }
@@ -1407,8 +1578,12 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
 
     private fun switchToChannel(ch: LiveStreamEntity, animate: Boolean = false, direction: Int = 1) {
         if (animate && !inPipMode) {
-            nextPeek = ch to if (randomMode && randomScopeAll) lastAllOffset else currentChannelIndex
-            commitVerticalSwipe(direction, alreadyDragging = false)
+            if (direction > 0) {
+                nextPeek = ch to if (randomMode && randomScopeAll) lastAllOffset else currentChannelIndex
+            } else {
+                prevPeek = ch to if (randomMode && randomScopeAll) lastAllOffset else currentChannelIndex
+            }
+            commitVerticalSwipe(direction, alreadyDragging = false, commitHistory = false)
             return
         }
         streamId = ch.streamId
@@ -1418,8 +1593,7 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
         categoryId = ch.categoryId
         directUrl = ch.url
         b.title.text = ch.name
-        channelAdapter?.selectedStreamId = ch.streamId
-        channelAdapter?.notifyDataSetChanged()
+        channelAdapter?.updateSelected(ch.streamId)
         updateFavoriteIcon()
         loadNowNext()
         startPlayback(resumeOverride = 0L)
@@ -2225,6 +2399,7 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
         centerLongPressFired = false
         pendingShowControlsOnCenterUp = false
         stopNetSpeedUpdates()
+        unregisterVolumeObservers()
     }
 
     override fun onStop() {
@@ -2242,6 +2417,7 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
             engine?.play()
         }
         startNetSpeedUpdates()
+        registerVolumeObservers()
         updateStatusHud()
         scheduleHide()
     }
@@ -2252,6 +2428,7 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
         transitionFallbackRunnable?.let { handler.removeCallbacks(it) }
         playbackJob?.cancel()
         stopNetSpeedUpdates()
+        unregisterVolumeObservers()
         zapJob?.cancel()
         peekJob?.cancel()
         epgJob?.cancel()

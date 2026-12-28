@@ -211,6 +211,35 @@ class MpvOptionsTest {
         q.commit(10, peeked, 0)
         assertEquals(0, q.peekPrev())
         assertEquals(0, q.prev())
+        assertEquals(peeked, q.next(10, 0))
+    }
+
+    @Test
+    fun shuffleQueueWalksBackAndForwardThroughExactSameSequence() {
+        val q = ShuffleQueue(kotlin.random.Random(99))
+        val path = mutableListOf(42)
+        var cur = 42
+        repeat(10) {
+            cur = q.next(1_000, cur)
+            path.add(cur)
+        }
+        // Go back all 10 steps — must land on every visited channel including the starting one (42).
+        for (i in 9 downTo 0) {
+            val back = q.prev()
+            assertEquals("Step back to $i", path[i], back)
+            cur = back!!
+        }
+        assertEquals(null, q.prev())
+        // Go forward all 10 steps — must replay the exact same 10 channels in order.
+        for (i in 1..10) {
+            assertEquals("peekNext at $i", path[i], q.peekNext(1_000, cur))
+            val fwd = q.next(1_000, cur)
+            assertEquals("Step forward to $i", path[i], fwd)
+            cur = fwd
+        }
+        // Stepping past the tip picks a brand-new unvisited channel.
+        val after = q.next(1_000, cur)
+        assertFalse("Expected new unvisited channel after replay", path.contains(after))
     }
 
     @Test

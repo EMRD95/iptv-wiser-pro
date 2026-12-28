@@ -488,6 +488,9 @@ class ContentRepository(
                     stmt.close()
                 }
             }
+            if (cats.isNotEmpty()) {
+                prefs.saveCategoryDefaultOrder(profileId, "live", cats.map { it.id }.distinct())
+            }
             return inserted
         } finally {
             files.forEach { it.delete() }
@@ -630,6 +633,9 @@ class ContentRepository(
                     stmtBatch.close()
                     stmt.close()
                 }
+            }
+            if (cats.isNotEmpty()) {
+                prefs.saveCategoryDefaultOrder(profileId, "movie", cats.map { it.id }.distinct())
             }
             return inserted
         } finally {
@@ -812,6 +818,9 @@ class ContentRepository(
                     stmt.close()
                 }
             }
+            if (cats.isNotEmpty()) {
+                prefs.saveCategoryDefaultOrder(profileId, "series", cats.map { it.id }.distinct())
+            }
             return inserted
         } finally {
             files.forEach { it.delete() }
@@ -842,6 +851,7 @@ class ContentRepository(
             LiveCategoryEntity(profileId = profile.id, categoryId = "m3u:$g", name = g, position = i, restricted = isAdultName(g))
         }
         db.liveDao().insertCategories(liveCats)
+        prefs.saveCategoryDefaultOrder(profile.id, "live", liveCats.map { it.categoryId })
         val liveStreams = ArrayList<LiveStreamEntity>(liveEntries.size)
         liveEntries.forEachIndexed { i, e ->
             liveStreams.add(
@@ -867,6 +877,7 @@ class ContentRepository(
             MovieCategoryEntity(profileId = profile.id, categoryId = "m3u:$g", name = g, position = i, restricted = isAdultName(g))
         }
         db.movieDao().insertCategories(movieCats)
+        prefs.saveCategoryDefaultOrder(profile.id, "movie", movieCats.map { it.categoryId })
         val movies = ArrayList<MovieStreamEntity>(movieEntries.size)
         movieEntries.forEachIndexed { i, e ->
             movies.add(
@@ -891,6 +902,7 @@ class ContentRepository(
             SeriesCategoryEntity(profileId = profile.id, categoryId = "m3u:$g", name = g.ifBlank { "Series" }, position = i, restricted = isAdultName(g))
         }
         db.seriesDao().insertCategories(seriesCats)
+        prefs.saveCategoryDefaultOrder(profile.id, "series", seriesCats.map { it.categoryId })
         val seriesList = ArrayList<SeriesStreamEntity>()
         val episodes = ArrayList<EpisodeEntity>()
         var idx = 0
