@@ -270,9 +270,23 @@ Measured in the same emulator session on Android 16 `x86_64` TV emulator (`host`
 * `Megacubo` only ships `armeabi-v7a` / `arm64-v8a` native libraries, so it ran through Android 16's ARM translation layer on `x86_64` (its two running PIDs explain the combined `254.7 MiB` PSS).
 * `Extreme InfiniTV`'s `141 ms` measures native shell Activity launch (`am start -W`); its WebView runtime brings total PSS to `111.0 MiB` (`38.4 MiB` Code PSS).
 * `Smarters Pro 2.1.5` (`armeabi-v7a` split only) could not install on this `x86_64` Android 16 emulator.
-* Real-world playback, zapping speed, and playlist import were **not** benchmarked head-to-head across competitors here; see below for `IPTV Wiser Pro`'s 300k-item sync benchmark.
+### Real 300,000-item Xtream import on Android TV emulator
 
-### 300,000-item Xtream sync & SQLite queries (IPTV Wiser Pro)
+All apps below were pointed at the same local mock Xtream server over `adb reverse tcp:18080` (`http://127.0.0.1:18080`) serving **300,000 items** (`50,000` live / `11.3 MiB`, `180,000` movies / `42.3 MiB`, `70,000` series / `18.0 MiB` — **`71.6 MiB` total JSON**, 260 categories) on the same Android 16 `x86_64` TV emulator, sampling `dumpsys meminfo` every `1 s`:
+
+| App | Server fetch window | UI ready observed | Peak `TOTAL PSS` | Peak `Java Heap` |
+|---|---|---|---|---|
+| **IPTV Wiser Pro `v1.0.0`** | **`2.76 s`** (`first REQ` → `/xmltv.php`) | **`4.87 s`** (`50000 ch · 180000 mov · 70000 ser`) | **`64.1 MiB`** (`65,624 KB`) | **`5.7 MiB`** (`5,856 KB`) |
+| **IPTVnator TV shell `0.1.0`** | **`2.28 s`** (`first REQ` → last `DONE`) | **`~3.0 s`** (`180000 items` rendered at `t=3 s`) | `191.0 MiB` (`195,609 KB`, **3.0×**) | `90.3 MiB` (`92,500 KB`, **15.8×**) |
+| **Extreme InfiniTV `v1.9.0`** | **`0.19 s`** (parallel HTTP transfer) | `≤14.7 s` (`get_vod_info` at `14.7 s`, 1st shot at `15 s`)\* | `170.2 MiB` (`174,284 KB`, **2.7×**) | `51.7 MiB` (`52,984 KB`, **9.1×**) |
+| **OwnTV `v5.2.3`** | `5.97 s` (parallel; VOD backpressure `5.95 s`) | Confirmed synced (`50K · 180K · 70K`)\*\* | `384.4 MiB` (`393,597 KB`, **6.0×**) | `110.9 MiB` (`113,568 KB`, **19.4×**) |
+| **Megacubo `v17.8.3`** | N/A | Stuck on splash past `15 s` (`arm64` translated) | `257.1 MiB` on splash | — |
+| **Smarters Pro `2.1.5`** | N/A | Could not install (`armeabi-v7a` only) | N/A | N/A |
+
+*\*`Extreme InfiniTV`'s memory spiked at `t=2 s` (`170.2 MiB`) and dropped by `t=3 s` (`122.2 MiB`), so its UI likely finished earlier than `14.7 s`; no intermediate screenshot was captured before `t=15 s`.*
+*\*\*`OwnTV`'s Compose completion dialog hung `uiautomator dump`, so exact UI-ready timestamp was not captured; the server finished sending `71.6 MiB` at `5.97 s` and the screenshot confirmed all 300k items synced.*
+
+### 300,000-item Xtream sync & SQLite queries (JVM microbenchmark)
 
 Measured across 3 consecutive runs (median reported) with a synthetic Xtream panel of **300,000 items** (`50,000` live / `11.3 MB`, `180,000` movies / `42.3 MB`, `70,000` series / `18.0 MB` — **`71.6 MB` total JSON**) served over local HTTP into a disk-backed Room/SQLite database (`ContentRepository.sync()`, `JsonReader` streaming + 500-row chunked transactions). Environment: AMD Ryzen 7 5800X, Robolectric SDK 33 on JVM.
 
