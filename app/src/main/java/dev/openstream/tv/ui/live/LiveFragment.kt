@@ -143,7 +143,7 @@ class LiveFragment : Fragment() {
                     channelAdapter?.selectedStreamId = stream.streamId
                     channelAdapter?.notifyDataSetChanged()
                 } else {
-                    stopPreview()
+                    releasePreviewPlayer()
                     Nav.playLive(
                         requireContext(),
                         profileId,
@@ -243,19 +243,26 @@ class LiveFragment : Fragment() {
         b.btnToggleView.setImageResource(if (isGridMode) R.drawable.ic_list else R.drawable.ic_grid)
     }
 
+    private fun ensurePreviewPlayer(): ExoPlayer? {
+        previewPlayer?.let { return it }
+        val ctx = context ?: return null
+        val binding = _b ?: return null
+        val p = try {
+            ExoPlayer.Builder(ctx).build().also { it.volume = 0.6f }
+        } catch (_: Exception) {
+            null
+        }
+        previewPlayer = p
+        binding.previewPlayer.player = p
+        return p
+    }
+
     private fun setupPreview() {
         if (!previewPanelEnabled) {
             b.previewPanel.visibility = View.GONE
             return
         }
         b.previewPanel.visibility = View.VISIBLE
-        val p = try {
-            ExoPlayer.Builder(requireContext()).build().also { it.volume = 0.6f }
-        } catch (_: Exception) {
-            null
-        }
-        previewPlayer = p
-        b.previewPlayer.player = p
         b.btnLiveEpg.setOnClickListener {
             val stream = loadedChannels.firstOrNull { it.streamId == previewStreamId }
             if (stream != null) {
@@ -267,6 +274,7 @@ class LiveFragment : Fragment() {
         b.previewPanel.setOnClickListener {
             val stream = loadedChannels.firstOrNull { it.streamId == previewStreamId }
             if (stream != null) {
+                releasePreviewPlayer()
                 Nav.playLive(
                     requireContext(),
                     profileId,
@@ -533,7 +541,7 @@ class LiveFragment : Fragment() {
     }
 
     private fun previewChannel(stream: LiveStreamEntity) {
-        if (!previewPanelEnabled || previewPlayer == null) return
+        if (!previewPanelEnabled) return
         if (stream.streamId == previewStreamId) return
         previewStreamId = stream.streamId
         updateEpgPanel(stream)
@@ -547,7 +555,7 @@ class LiveFragment : Fragment() {
             }
             if (url.isBlank() || previewStreamId != stream.streamId) return@launch
             try {
-                val p = previewPlayer ?: return@launch
+                val p = ensurePreviewPlayer() ?: return@launch
                 p.setMediaItem(MediaItem.fromUri(url))
                 p.prepare()
                 p.playWhenReady = true
@@ -578,7 +586,7 @@ class LiveFragment : Fragment() {
                 }
             }
             if (stream != null) {
-                stopPreview()
+                releasePreviewPlayer()
                 Nav.playLive(
                     ctx,
                     profileId,
@@ -615,27 +623,27 @@ class LiveFragment : Fragment() {
         }
     }
 
-    private fun stopPreview() {
+    private fun releasePreviewPlayer() {
         previewJob?.cancel()
         previewJob = null
         previewPlayer?.let {
             it.playWhenReady = false
             it.stop()
             it.clearMediaItems()
+            it.release()
         }
+        previewPlayer = null
+        _b?.previewPlayer?.player = null
     }
 
     override fun onPause() {
-        stopPreview()
+        releasePreviewPlayer()
         super.onPause()
     }
 
     override fun onDestroyView() {
         loadChannelsJob?.cancel()
-        stopPreview()
-        previewPlayer?.release()
-        previewPlayer = null
-        _b?.previewPlayer?.player = null
+        releasePreviewPlayer()
         super.onDestroyView()
         _b = null
     }
