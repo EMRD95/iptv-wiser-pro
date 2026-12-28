@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://emrd95.github.io/iptv-wiser-pro/sitemap.xml
