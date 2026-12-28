@@ -1225,36 +1225,49 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
     private fun prefetchAdjacentPeeks() {
         if (!isLive) return
         peekJob?.cancel()
+        val snapMode = randomMode
+        val snapScopeAll = randomScopeAll
+        val snapCursor = randomCursor
+        val snapTimelineSize = randomTimeline.size
+        val snapChannelIdx = currentChannelIndex
+        val snapStreamId = streamId
+        val snapPrev = if (snapMode && snapCursor > 0 && snapCursor - 1 < snapTimelineSize) {
+            randomTimeline[snapCursor - 1] to (snapCursor - 1)
+        } else null
+        val snapFwd = if (snapMode && snapCursor >= 0 && snapCursor < snapTimelineSize - 1) {
+            randomTimeline[snapCursor + 1] to (snapCursor + 1)
+        } else null
         peekJob = lifecycleScope.launch {
             val (nxt, prv, total) = withContext(Dispatchers.IO) {
-                if (randomMode) {
-                    val prv = if (randomCursor > 0) {
-                        randomTimeline[randomCursor - 1] to (randomCursor - 1)
-                    } else null
-                    val hasForwardHistory = randomCursor >= 0 && randomCursor < randomTimeline.lastIndex
-                    if (hasForwardHistory) {
-                        val nxt = randomTimeline[randomCursor + 1] to (randomCursor + 1)
-                        Triple(nxt, prv, allLiveCount)
-                    } else if (randomScopeAll) {
+                if (snapMode) {
+                    if (snapFwd != null) {
+                        Triple(snapFwd, snapPrev, allLiveCount)
+                    } else if (snapScopeAll) {
                         val epgOnly = prefs.hideLiveWithoutEpg
                         val count = if (allLiveCount > 0) allLiveCount else dev.openstream.tv.ui.live.LiveEpgFilter.count(db, profileId, epgOnly)
-                        if (count <= 1) return@withContext Triple(null, prv, count)
+                        if (count <= 1) return@withContext Triple(null, snapPrev, count)
                         val nextOff = allShuffleQueue.peekNext(count, lastAllOffset)
                         val n = dev.openstream.tv.ui.live.LiveEpgFilter.streamAtOffset(db, profileId, nextOff, epgOnly)?.let { it to nextOff }
-                        Triple(n, prv, count)
+                        Triple(n, snapPrev, count)
                     } else {
                         val list = liveChannels
-                        if (list.size <= 1) return@withContext Triple(null, prv, allLiveCount)
-                        val nextIdx = shuffleQueue.peekNext(list.size, currentChannelIndex)
-                        Triple(list.getOrNull(nextIdx)?.let { it to nextIdx }, prv, allLiveCount)
+                        if (list.size <= 1) return@withContext Triple(null, snapPrev, allLiveCount)
+                        val nextIdx = shuffleQueue.peekNext(list.size, snapChannelIdx)
+                        Triple(list.getOrNull(nextIdx)?.let { it to nextIdx }, snapPrev, allLiveCount)
                     }
                 } else {
                     val list = liveChannels
                     if (list.size <= 1) return@withContext Triple(null, null, allLiveCount)
-                    val nextIdx = nextChannelIndex(currentChannelIndex, 1, list.size)
-                    val prevIdx = nextChannelIndex(currentChannelIndex, -1, list.size)
+                    val nextIdx = nextChannelIndex(snapChannelIdx, 1, list.size)
+                    val prevIdx = nextChannelIndex(snapChannelIdx, -1, list.size)
                     Triple(list.getOrNull(nextIdx)?.let { it to nextIdx }, list.getOrNull(prevIdx)?.let { it to prevIdx }, allLiveCount)
                 }
+            }
+            if (snapMode != randomMode || snapScopeAll != randomScopeAll ||
+                snapCursor != randomCursor || snapTimelineSize != randomTimeline.size ||
+                (snapStreamId != streamId && !transitionActive)
+            ) {
+                return@launch
             }
             allLiveCount = total
             nextPeek = nxt
@@ -1495,6 +1508,8 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
     }
 
     private fun toggleRandomMode() {
+        peekJob?.cancel()
+        zapJob?.cancel()
         randomMode = !randomMode
         shuffleQueue.reset()
         allShuffleQueue.reset()
@@ -1540,6 +1555,8 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
                 getString(R.string.player_random_scope_all_count, total)
             )
             Dialogs.list(this@PlayerActivity, getString(R.string.player_random_scope_title), options, if (randomScopeAll) 1 else 0) { idx ->
+                peekJob?.cancel()
+                zapJob?.cancel()
                 val wantAll = idx == 1
                 randomScopeAll = wantAll
                 shuffleQueue.reset()
