@@ -51,7 +51,7 @@ export JAVA_HOME="${JAVA_HOME:-$HOME/tools/jdk-17.0.21.1+2}"
 # Release APKs — ABI splits + universal (R8 + resource shrinking; signed if signing/keystore.properties exists)
 ./gradlew :app:assembleRelease
 ```
-- No external Maven repo is required for `libmpv`: `app/libs/openstream-libmpv.aar` is self-built from [`EMRD95/openstream-mpv`](https://github.com/EMRD95/openstream-mpv) (`dev.openstream.mpv.MPVLib`: FFmpeg 9.1, mpv, libass, 16 KB page-aligned for `armeabi-v7a`, `arm64-v8a`, `x86_64`, `minSdk 26`).
+- No external Maven repo is required for `libmpv`: `app/libs/openstream-libmpv.aar` is self-built from [`EMRD95/iptv-wiser-mpv`](https://github.com/EMRD95/iptv-wiser-mpv) (`dev.openstream.mpv.MPVLib`: FFmpeg 9.1, mpv, libass, 16 KB page-aligned for `armeabi-v7a`, `arm64-v8a`, `x86_64`, `minSdk 26`).
 - CI workflow: `.github/workflows/android.yml` runs on `main` and PRs with `platforms;android-36 build-tools;35.0.0`.
 
 ## Hard invariants & gotchas

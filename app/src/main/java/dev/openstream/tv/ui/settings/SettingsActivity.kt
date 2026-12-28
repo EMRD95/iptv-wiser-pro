@@ -70,7 +70,7 @@ class SettingsActivity : AppCompatActivity() {
             The full source code, build instructions and architecture notes are in the project repository.
             The interface is inspired by IPTV Smarters Pro, an independent project with no affiliation.
 
-            Third-party components: AndroidX / Material, Media3 (ExoPlayer), libmpv (openstream-mpv build),
+            Third-party components: AndroidX / Material, Media3 (ExoPlayer), libmpv (iptv-wiser-mpv build),
             OkHttp, Coil, Room.
         """.trimIndent()
     }

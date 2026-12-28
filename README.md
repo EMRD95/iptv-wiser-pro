@@ -60,7 +60,7 @@ IPTV Smarters Pro / WHMCS Smarters.
 * Category chips (All / Live / Movies / Series), persistent search history
 
 ### Player
-* Two engines behind one interface: **libmpv** (self-built [`openstream-mpv`](https://github.com/EMRD95/openstream-mpv) AAR, **default** on API 26+) and **Media3 ExoPlayer** (automatic fallback on API 21–25); mpv has a direct MediaCodec surface path with a GPU and a software fallback ladder, and reads MPEG-TS, AC3/EAC3/DTS and other streams ExoPlayer cannot
+* Two engines behind one interface: **libmpv** (self-built [`openstream-mpv`](https://github.com/EMRD95/iptv-wiser-mpv) AAR, **default** on API 26+) and **Media3 ExoPlayer** (automatic fallback on API 21–25); mpv has a direct MediaCodec surface path with a GPU and a software fallback ladder, and reads MPEG-TS, AC3/EAC3/DTS and other streams ExoPlayer cannot
 * Subtitles on mpv via overlay rendering on `mediacodec_embed` and automatic `vo=gpu` upgrade for bitmap codecs (PGS/DVB/DVD/teletext), with TV auto-scaling (`1.6×`), color/background styles, and live delay adjustment (`±s`)
 * Default engine selectable per content type (live / movies / series); one tap switches engine
 * TLS certificate verification toggle for mpv (off by default: IPTV panels often use self-signed certificates; turn it on to use the Android system CA store)
@@ -192,7 +192,7 @@ app/src/main/java/dev/openstream/tv/
 
 Requirements: JDK 17, Android SDK platform 36 + build-tools 35.0.0, Gradle 8.9 (or the
 wrapper). `libmpv` is bundled as a self-built reproducible AAR (`app/libs/openstream-libmpv.aar`,
-built from [`EMRD95/openstream-mpv`](https://github.com/EMRD95/openstream-mpv), package
+built from [`EMRD95/iptv-wiser-mpv`](https://github.com/EMRD95/iptv-wiser-mpv), package
 `dev.openstream.mpv.MPVLib`, FFmpeg 9.1 + mpv + libass, 16 KB page-aligned for
 `armeabi-v7a`, `arm64-v8a`, `x86_64`, no external Maven repository required).
 
