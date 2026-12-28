@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">OpenStream TV</string>
+    <string name="app_name">IPTV Wiser Pro</string>
     <string name="tagline">Your playlists, your screen, your rules.</string>
 
     <!-- Tabs -->
@@ -47,7 +47,7 @@
     <string name="action_add_playlist">Add Playlist</string>
     <string name="terms_prefix">By using this application, I agree to</string>
     <string name="terms_link">Terms &amp; Conditions</string>
-    <string name="terms_body">OpenStream TV is an independent open-source media player. It does not provide or host any content. Users are responsible for the playlists and accounts they add.</string>
+    <string name="terms_body">IPTV Wiser Pro is an independent open-source media player. It does not provide or host any content. Users are responsible for the playlists and accounts they add.</string>
     <string name="top_picks">Top picks for you</string>
     <string name="home_continue_movies">Continue Watching Movies</string>
     <string name="home_continue_series">Continue Watching Series</string>

@@ -58,7 +58,7 @@
     <string name="action_add_playlist">Ajouter</string>
     <string name="terms_prefix">En utilisant cette application, j’accepte les</string>
     <string name="terms_link">Conditions d’utilisation</string>
-    <string name="terms_body">OpenStream TV est un lecteur multimédia open source indépendant. Il ne fournit ni n’héberge aucun contenu. Les utilisateurs sont responsables des playlists ajoutées.</string>
+    <string name="terms_body">IPTV Wiser Pro est un lecteur multimédia open source indépendant. Il ne fournit ni n’héberge aucun contenu. Les utilisateurs sont responsables des playlists ajoutées.</string>
     <string name="top_picks">Sélection pour vous</string>
     <string name="home_continue_movies">Reprendre les films</string>
     <string name="home_continue_series">Reprendre les séries</string>
@@ -305,7 +305,7 @@
     <string name="settings_tmdb_not_set">non définie</string>
     <string name="account_created">Créé le : %1$s</string>
     <string name="all_categories">Tout</string>
-    <string name="app_name">OpenStream TV</string>
+    <string name="app_name">IPTV Wiser Pro</string>
     <string name="catch_up_day">Jour</string>
     <string name="catch_up_title">Replay · %1$s</string>
     <string name="category_hidden">Catégories masquées</string>

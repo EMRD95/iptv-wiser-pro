@@ -16,7 +16,7 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "dev.openstream.tv"
+        applicationId = "dev.iptvwiser.pro"
         minSdk = 21
         targetSdk = 35
         versionCode = 1

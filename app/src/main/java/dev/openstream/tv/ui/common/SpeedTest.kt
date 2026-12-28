@@ -59,7 +59,7 @@ object SpeedTestDialog {
             .readTimeout(10, TimeUnit.SECONDS)
             .callTimeout(15, TimeUnit.SECONDS)
             .build()
-        val req = Request.Builder().url(TEST_URL).header("User-Agent", "OpenStreamTV/1.0").build()
+        val req = Request.Builder().url(TEST_URL).header("User-Agent", "IPTVWiserPro/1.0").build()
         val startReq = System.nanoTime()
         client.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) throw java.io.IOException("HTTP ${resp.code}")

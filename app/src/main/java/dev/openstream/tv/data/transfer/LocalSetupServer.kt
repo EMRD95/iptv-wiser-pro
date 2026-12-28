@@ -345,7 +345,7 @@ input:focus{outline:none;border-color:#7C6CFF}
 </style></head><body><div class="card">$body</div></body></html>"""
 
         private fun formHtml(token: String, fr: Boolean): String {
-            val title = "OpenStream TV"
+            val title = "IPTV Wiser Pro"
             val sub = if (fr) "Envoyez vos identifiants directement sur votre TV" else "Send your playlist credentials straight to your TV"
             val lName = if (fr) "Nom de la playlist (optionnel)" else "Playlist name (optional)"
             val lServer = if (fr) "URL du serveur" else "Server URL"
@@ -404,12 +404,12 @@ function setMode(m){
         private fun successHtml(fr: Boolean): String {
             val h = if (fr) "Identifiants envoyés !" else "Credentials sent!"
             val p = if (fr) "La connexion démarre sur votre TV. Vous pouvez fermer cette page." else "Sign-in is starting on your TV. You can close this page now."
-            return pageShell("OpenStream TV", "<div class=\"ok\">&#10003;</div><h1>$h</h1><p class=\"sub\">$p</p>")
+            return pageShell("IPTV Wiser Pro", "<div class=\"ok\">&#10003;</div><h1>$h</h1><p class=\"sub\">$p</p>")
         }
 
         private fun errorHtml(fr: Boolean, msg: String): String {
             val h = if (fr) "Erreur" else "Error"
-            return pageShell("OpenStream TV", "<h1>$h</h1><p class=\"err\">${escAttr(msg)}</p>")
+            return pageShell("IPTV Wiser Pro", "<h1>$h</h1><p class=\"err\">${escAttr(msg)}</p>")
         }
     }
 }

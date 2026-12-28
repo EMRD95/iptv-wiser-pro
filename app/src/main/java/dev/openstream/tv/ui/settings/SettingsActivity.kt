@@ -52,7 +52,7 @@ class SettingsActivity : AppCompatActivity() {
         const val SECTION_LANGUAGE = 7
 
         val LICENSE_TEXT = """
-            OpenStream TV is free software: you can redistribute it and/or modify it under the terms of the
+            IPTV Wiser Pro is free software: you can redistribute it and/or modify it under the terms of the
             GNU General Public License as published by the Free Software Foundation, either version 3 of the
             License, or (at your option) any later version.
 
@@ -65,12 +65,12 @@ class SettingsActivity : AppCompatActivity() {
         """.trimIndent()
 
         val SOURCE_TEXT = """
-            OpenStream TV is a free, open-source IPTV player written from scratch in Kotlin (GPL-3.0).
+            IPTV Wiser Pro is a free, open-source IPTV player written from scratch in Kotlin (GPL-3.0).
 
             The full source code, build instructions and architecture notes are in the project repository.
             The interface is inspired by IPTV Smarters Pro, an independent project with no affiliation.
 
-            Third-party components: AndroidX / Material, Media3 (ExoPlayer), libmpv (OpenStream build),
+            Third-party components: AndroidX / Material, Media3 (ExoPlayer), libmpv (openstream-mpv build),
             OkHttp, Coil, Room.
         """.trimIndent()
     }
@@ -336,7 +336,7 @@ class SettingsActivity : AppCompatActivity() {
                 BackgroundRefresh.schedule(this)
                 refresh()
             }
-            "user_agent" -> Dialogs.input(this, "User-Agent", "OpenStreamTV/1.0", prefs.userAgent) { v ->
+            "user_agent" -> Dialogs.input(this, "User-Agent", "IPTVWiserPro/1.0", prefs.userAgent) { v ->
                 prefs.userAgent = v.trim()
                 refresh()
             }
@@ -366,7 +366,7 @@ class SettingsActivity : AppCompatActivity() {
                 container.tmdb.clearCache()
                 ToastHelper.show(this@SettingsActivity, getString(R.string.settings_tmdb_cleared))
             }
-            "version" -> ToastHelper.show(this, "OpenStream TV ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
+            "version" -> ToastHelper.show(this, "IPTV Wiser Pro ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
             "license" -> Dialogs.info(this, getString(R.string.settings_license, "GPL-3.0"), LICENSE_TEXT)
             "source" -> Dialogs.info(this, getString(R.string.settings_source), SOURCE_TEXT)
         }

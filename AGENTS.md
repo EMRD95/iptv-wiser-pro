@@ -1,9 +1,9 @@
-# AGENTS.md — OpenStream TV
+# AGENTS.md — IPTV Wiser Pro
 
 Guidance for coding agents working in this repository.
 
 ## Overview
-- **App:** OpenStream TV (`dev.openstream.tv`), GPL-3.0-or-later native Android IPTV player (Android TV + phones/tablets).
+- **App:** IPTV Wiser Pro (`applicationId = dev.iptvwiser.pro`, Kotlin namespace `dev.openstream.tv`), GPL-3.0-or-later native Android IPTV player (Android TV + phones/tablets).
 - **Stack:** Kotlin, ViewBinding, Material Components, Room 2.7 (KSP), OkHttp 4, Coil 2, Media3 ExoPlayer 1.5, self-built `libmpv` (`app/libs/openstream-libmpv.aar`), WorkManager.
 - **SDK / Java:** `compileSdk = 36`, `targetSdk = 35`, `minSdk = 21` (`mpv` requires API 26+; older devices fall back to ExoPlayer), JDK 17, Gradle 8.9.
 
@@ -56,7 +56,7 @@ export JAVA_HOME="${JAVA_HOME:-$HOME/tools/jdk-17.0.21.1+2}"
 
 ## Hard invariants & gotchas
 - **Never commit signing secrets:** `signing/keystore.properties`, `signing/*.jks`, `signing/*.keystore`, `*.jks`, and `*.keystore` are gitignored. Never stage or push keystores or credentials.
-- **No proprietary assets:** Keep OpenStream TV branding; do not import Smarters Pro code, layouts, logos, or icons.
+- **Branding:** Keep IPTV Wiser Pro branding; do not import proprietary code, logos, or icons.
 - **Room migrations:** Never re-enable `.fallbackToDestructiveMigration()`. Always add explicit `Migration(x, y)` objects in `OpenStreamApp.kt` when changing the schema.
 - **Large playlists (300k+ items):** Keep Xtream sync streaming via file download + `JsonReader` chunked transactions in `Xtream.kt` / `ContentRepository.kt`. Do not load full `get_vod_streams` / `get_live_streams` / `get_series` payloads into a `String` or `JSONArray`.
 - **Category ordering & visibility:** Preserve user `hidden` and `position` values across Xtream re-syncs. Route Live queries, counts, random surfing, and TV Guide through `LiveEpgFilter` so the "hide live without EPG" filter stays SQLite-indexed (`EXISTS(...)` with `epgChannelId != ''` fallback).

@@ -1,15 +1,16 @@
-# OpenStream TV
+# IPTV Wiser Pro
 
 A free, open-source IPTV player for Android TV, Android phones and tablets, written from
-scratch in Kotlin under the GPL-3.0. It handles Xtream Codes accounts and M3U playlists:
-live TV with EPG, movies, series, catch-up, multi-screen, parental control, several player
-engines and background refresh.
+scratch in Kotlin under the GPL-3.0. Built for the classic IPTV Smarters Pro layout — no
+ads, no paywall, no cloud accounts — with Xtream Codes, M3U playlists, live TV with EPG,
+movies, series, catch-up, multi-screen, parental control, self-built `libmpv` + ExoPlayer,
+and background refresh.
 
-The interface is inspired by IPTV Smarters Pro, whose layout is simple and pleasant to use.
-This is an independent project: new code, new resources, no code or assets taken from any
-other app, and no affiliation with or endorsement by Smarters Pro.
+Independent project: new code, new resources, no affiliation with or endorsement by
+IPTV Smarters Pro / WHMCS Smarters.
 
 * License: GPL-3.0 (`LICENSE`)
+* Package ID: `dev.iptvwiser.pro`
 
 ## Screenshots
 
@@ -248,7 +249,7 @@ Artifacts: `app-armeabi-v7a-release.apk`, `app-arm64-v8a-release.apk`,
 
 ## API compatibility
 
-OpenStream TV speaks the standard Xtream Codes protocol:
+IPTV Wiser Pro speaks the standard Xtream Codes protocol:
 
 | Purpose | Endpoint |
 |---|---|
@@ -268,7 +269,7 @@ OpenStream TV speaks the standard Xtream Codes protocol:
 
 ## Not included
 
-OpenStream TV stays local-first and free; some commercial features are intentionally
+IPTV Wiser Pro stays local-first and free; some commercial features are intentionally
 left out:
 
 | Feature | Status |
@@ -300,4 +301,4 @@ uses the TMDB API but is not endorsed or certified by TMDB.
 Design inspiration for the optional metadata tiers, title matching and the mpv option
 ladder: [OwnTV](https://github.com/ahXN00/OwnTV) by ahXN00 (GPL-3.0).
 
-OpenStream TV is licensed under the GNU General Public License v3.0 or later.
+IPTV Wiser Pro is licensed under the GNU General Public License v3.0 or later.
