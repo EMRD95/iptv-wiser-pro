@@ -4,26 +4,26 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>IPTV Wiser Pro</title>
-<meta name="description" content="Free and open source IPTV player for Android TV, phones, and tablets with the classic IPTV Smarters Pro layout, Xtream Codes, M3U, XMLTV EPG, self built libmpv, and 25 languages.">
+<meta name="description" content="Ultra fast, lightweight, free and open source IPTV player for Android TV, phones, and tablets. Clean layout, zero ads, smooth on cheap TV boxes, and 25 languages.">
 <link rel="canonical" href="https://emrd95.github.io/iptv-wiser-pro/">
 <link rel="icon" type="image/png" href="./favicon.png">
 <link rel="apple-touch-icon" href="./favicon.png">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="IPTV Wiser Pro">
 <meta property="og:title" content="IPTV Wiser Pro">
-<meta property="og:description" content="Free and open source IPTV player for Android TV, phones, and tablets with the classic IPTV Smarters Pro layout, Xtream Codes, M3U, XMLTV EPG, self built libmpv, and 25 languages.">
+<meta property="og:description" content="Ultra fast, lightweight, free and open source IPTV player for Android TV, phones, and tablets. Clean layout, zero ads, smooth on cheap TV boxes, and 25 languages.">
 <meta property="og:url" content="https://emrd95.github.io/iptv-wiser-pro/">
 <meta property="og:image" content="https://emrd95.github.io/iptv-wiser-pro/screenshots/home_tv.jpg">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="IPTV Wiser Pro">
-<meta name="twitter:description" content="Free and open source IPTV player for Android TV, phones, and tablets with the classic IPTV Smarters Pro layout, Xtream Codes, M3U, XMLTV EPG, self built libmpv, and 25 languages.">
+<meta name="twitter:description" content="Ultra fast, lightweight, free and open source IPTV player for Android TV, phones, and tablets. Clean layout, zero ads, smooth on cheap TV boxes, and 25 languages.">
 <meta name="twitter:image" content="https://emrd95.github.io/iptv-wiser-pro/screenshots/home_tv.jpg">
 <script type="application/ld+json">
 {
   "@context": "https://schema.org",
   "@type": "SoftwareApplication",
   "name": "IPTV Wiser Pro",
-  "description": "Free and open source IPTV player for Android TV, phones, and tablets with the classic IPTV Smarters Pro layout, Xtream Codes, M3U, XMLTV EPG, self built libmpv, ExoPlayer fallback, LAN QR and PIN transfer, and 25 complete languages.",
+  "description": "Ultra fast, lightweight, free and open source IPTV player for Android TV, phones, and tablets. Clean layout, zero ads, no tracking, smooth on cheap 1.5 GB TV boxes, QR and PIN login, TV guide, and 25 complete languages.",
   "applicationCategory": "MultimediaApplication",
   "operatingSystem": "Android, Android TV",
   "url": "https://emrd95.github.io/iptv-wiser-pro/",
@@ -214,26 +214,57 @@ table.shots img {
 
     <h2 id="story">Why I made it</h2>
     <p>
-      I got tired of paying shady resellers for buggy IPTV APKs that crash, drop audio, hide basic options behind paywalls, or shove ads in your face on your own TV. Most free clones either looked awful with a remote or fell apart the moment you loaded a real playlist.
+      I got tired of paying shady resellers for buggy IPTV APKs that crash, drop audio, hide basic options behind paywalls, or shove ads in your face on your own TV. Most free apps either felt awful with a remote or fell apart the moment you loaded a real playlist.
     </p>
     <p>
-      So I built my own app. It keeps the familiar IPTV Smarters Pro layout that people already know, strips out the junk, and focuses on being simple, fast, and properly optimized. It is free, open source, and does not phone home.
+      So I built my own app. It keeps a clean, familiar layout, strips out all the junk, and focuses on being ultra fast, light, and smooth on both TV remotes and phones. It is free, open source, has no ads or tracking, and everything stays on your device.
     </p>
+
+    <h2>Fast even on cheap TV boxes</h2>
+    <p>
+      We tested it side by side on a basic 1.5 GB RAM, dual core Android TV box with a huge 300,000 item playlist (50,000 live channels, 180,000 movies, and 70,000 series).
+    </p>
+    <table class="retro">
+      <tr>
+        <th>What matters</th>
+        <th>IPTV Wiser Pro</th>
+        <th>Other open source players tested</th>
+      </tr>
+      <tr>
+        <td>Opening the app</td>
+        <td>About 0.5 s with no splash screen</td>
+        <td>0.8 s to 1.4 s with flashes or black screens</td>
+      </tr>
+      <tr>
+        <td>Loading 300,000 items</td>
+        <td>2.44 s</td>
+        <td>2.51 s to 7.11 s</td>
+      </tr>
+      <tr>
+        <td>Memory while loading</td>
+        <td>52 to 59 MB</td>
+        <td>151 MB to 610 MB</td>
+      </tr>
+      <tr>
+        <td>Live 720p TV memory</td>
+        <td>82 to 87 MB</td>
+        <td>95 MB or failed on raw streams</td>
+      </tr>
+    </table>
 
     <h2 id="features">What it does</h2>
     <ul>
-      <li>Plays Xtream Codes, M3U URLs, and local M3U files with multiple profiles kept on your device</li>
-      <li>Uses a self built libmpv player on Android 8 and newer, with automatic ExoPlayer fallback on older devices</li>
-      <li>Handles huge playlists with 300k items or more without running out of memory, thanks to streaming imports and chunked SQLite writes</li>
-      <li>Comes with a full XMLTV TV guide, reminders, catch up, random channel surfing, and a quick filter to hide live channels without guide data</li>
-      <li>Lets you send your login from a phone or PC over local Wi Fi using a QR code or a 4 digit port with a 6 digit PIN</li>
-      <li>Works cleanly with a TV remote, including progressive fast forward and rewind, subtitle size and delay controls, and a smooth fade on back press</li>
-      <li>Includes Picture in Picture and vertical swipe zapping on phones, plus a built in speed test and local JSON backup without your passwords</li>
-      <li>Ships fully translated in 25 languages, including English, French, Spanish, Portuguese, Russian, Arabic, Farsi, Simplified Chinese, Hindi, Korean, Japanese, and Thai</li>
+      <li>Smooth on TV and mobile, with natural navigation whether you use a TV remote or a touchscreen</li>
+      <li>Works with Xtream Codes, M3U URLs, and local M3U files, with multiple playlists kept on your device</li>
+      <li>Easy login from your phone or PC with a QR code or a 6 digit PIN, so you never have to type long passwords on a TV remote</li>
+      <li>Smooth playback that handles tricky live streams where other players show a black screen, with customizable subtitles and delay controls</li>
+      <li>Live TV with clean categories to hide, reorder, or restore default order, quick live preview, random channel surfing with back and forward history, swipe zapping, TV guide with reminders, catch up, and 4 screen view</li>
+      <li>Movies and Series with fast search, poster or list view, resume watching, parental PIN lock, built in speed test, Picture in Picture on phones, and local settings backup without your passwords</li>
+      <li>Fully translated in 25 languages, including English, French, Spanish, Portuguese, Russian, Arabic, Farsi, Simplified Chinese, Hindi, Korean, Japanese, and Thai</li>
     </ul>
 
     <div class="note">
-      <b>Important note.</b> This app does not include, host, or sell any TV channels, movies, series, or playlists. You bring your own legal subscription or playlist. This is an independent project and is not affiliated with IPTV Smarters Pro or WHMCS Smarters.
+      <b>Important note.</b> This app does not include, host, or sell any TV channels, movies, series, or playlists. You bring your own legal subscription or playlist. This is an independent project and is not affiliated with any third party IPTV app or service.
     </div>
 
     <h2 id="screenshots">Screenshots</h2>
