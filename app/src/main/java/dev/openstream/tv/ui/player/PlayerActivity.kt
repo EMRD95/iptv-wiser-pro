@@ -424,19 +424,28 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
     }
 
     private fun askResumeOrPlay(savedMs: Long) {
-        if (restoredFromSavedState) {
+        // Skip the redundant dialog when resuming explicitly (Continue Watching / Details Resume)
+        // or when restoring playback after Activity recreation.
+        if (restoredFromSavedState || resumeMs > 0L) {
             restoredFromSavedState = false
             startPlayback(resumeOverride = savedMs.coerceAtLeast(0L))
             return
         }
         if (savedMs > 60_000L) {
-            MaterialAlertDialogBuilder(this)
+            val dialog = MaterialAlertDialogBuilder(this)
                 .setTitle(R.string.resume_playback_title)
                 .setMessage(getString(R.string.details_resume, Format.duration(savedMs)))
                 .setCancelable(false)
                 .setPositiveButton(R.string.ok) { _, _ -> startPlayback(resumeOverride = savedMs) }
                 .setNegativeButton(R.string.details_start_over) { _, _ -> startPlayback(resumeOverride = 0L) }
-                .show()
+                .create()
+            dialog.setOnShowListener {
+                dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE)?.apply {
+                    isFocusable = true
+                    requestFocus()
+                }
+            }
+            dialog.show()
         } else {
             startPlayback(resumeOverride = savedMs.coerceAtLeast(0L))
         }
