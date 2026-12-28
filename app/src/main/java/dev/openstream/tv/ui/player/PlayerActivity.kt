@@ -188,6 +188,9 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
     private var controlsFadingOut = false
     private var lastControlsAutoHideAtMs = 0L
     private var suppressNextCenterUp = false
+    private var centerLongPressFired = false
+    private var pendingShowControlsOnCenterUp = false
+    private var muted = false
     private var errorShown = false
     private var playWhenReady = true
     private var lastUnlockPromptAt = 0L
@@ -201,6 +204,14 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
     }
     private val hideSeekHintRunnable = Runnable {
         b.seekDeltaHint.visibility = View.GONE
+    }
+    private val centerLongPressRunnable = Runnable {
+        centerLongPressFired = true
+        pendingShowControlsOnCenterUp = false
+        suppressNextCenterUp = true
+        currentFocus?.isPressed = false
+        currentFocus?.cancelLongPress()
+        toggleMute()
     }
     private var speed: Float = 1f
     private var isLive = false
@@ -523,6 +534,7 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
             activeEngine.setAspect(aspectMode)
             applyAspect()
             activeEngine.setSpeed(speed)
+            activeEngine.setMuted(muted)
             activeEngine.prepare(url, ua, headers, startAt, isLive, prefs.bufferMs)
             playWhenReady = true
             updatePlayIcon()
@@ -942,6 +954,12 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
         if (engine?.isPlaying() == true && !locked && !errorShown) {
             handler.postDelayed(hideRunnable, 5_000)
         }
+    }
+
+    private fun toggleMute() {
+        muted = !muted
+        engine?.setMuted(muted)
+        ToastHelper.show(this, getString(if (muted) R.string.player_muted else R.string.player_unmuted))
     }
 
     private fun togglePlayPause() {
@@ -1716,22 +1734,39 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
             if (keyCode == KeyEvent.KEYCODE_BACK) return super.dispatchKeyEvent(event)
             return true
         }
-        // Swallow the matching ACTION_UP after opening controls with center so btnPlay is not clicked instantly.
-        if (isCenter && event.action == KeyEvent.ACTION_UP && suppressNextCenterUp) {
-            suppressNextCenterUp = false
-            return true
+        // Swallow the matching ACTION_UP after opening controls or triggering long-press mute.
+        if (isCenter && event.action == KeyEvent.ACTION_UP) {
+            handler.removeCallbacks(centerLongPressRunnable)
+            if (centerLongPressFired || suppressNextCenterUp) {
+                centerLongPressFired = false
+                suppressNextCenterUp = false
+                pendingShowControlsOnCenterUp = false
+                return true
+            }
+            if (pendingShowControlsOnCenterUp) {
+                pendingShowControlsOnCenterUp = false
+                setControlsVisible(true)
+                return true
+            }
         }
         if (event.action == KeyEvent.ACTION_DOWN) {
             when (keyCode) {
                 KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                    if (event.repeatCount > 0) return true
+                    centerLongPressFired = false
+                    handler.removeCallbacks(centerLongPressRunnable)
+                    handler.postDelayed(
+                        centerLongPressRunnable,
+                        android.view.ViewConfiguration.getLongPressTimeout().toLong()
+                    )
                     if (!controlsVisible) {
-                        suppressNextCenterUp = true
-                        setControlsVisible(true)
+                        pendingShowControlsOnCenterUp = true
                         return true
                     }
                     if (b.seekBar.hasFocus() && pendingDpadSeekMs >= 0L) {
                         handler.removeCallbacks(dpadSeekRunnable)
                         dpadSeekRunnable.run()
+                        suppressNextCenterUp = true
                         return true
                     }
                     scheduleHide()
@@ -2100,6 +2135,9 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
             }
         }
         handler.removeCallbacks(hideRunnable)
+        handler.removeCallbacks(centerLongPressRunnable)
+        centerLongPressFired = false
+        pendingShowControlsOnCenterUp = false
     }
 
     override fun onStop() {
@@ -2121,6 +2159,7 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
 
     override fun onDestroy() {
         handler.removeCallbacks(hideRunnable)
+        handler.removeCallbacks(centerLongPressRunnable)
         transitionFallbackRunnable?.let { handler.removeCallbacks(it) }
         playbackJob?.cancel()
         zapJob?.cancel()

@@ -258,6 +258,7 @@ class MpvEngine(private val surfaceView: SurfaceView, private val context: Conte
     @Volatile private var durationMs: Long = 0
     @Volatile private var paused: Boolean = false
     @Volatile private var ended: Boolean = false
+    @Volatile private var muted: Boolean = false
     private var speed: Float = 1f
     private var aspect: AspectMode = AspectMode.AUTO
     private var pendingSeekMs: Long = -1
@@ -461,6 +462,13 @@ class MpvEngine(private val surfaceView: SurfaceView, private val context: Conte
         mpv?.let { runCatching { it.setPropertyDouble("speed", speed.coerceAtLeast(0.25f).toDouble()) } }
     }
 
+    override fun setMuted(muted: Boolean) {
+        this.muted = muted
+        mpv?.let { runCatching { it.setPropertyBoolean("mute", muted) } }
+    }
+
+    override fun isMuted(): Boolean = muted
+
     override fun setAspect(mode: AspectMode) {
         aspect = mode
         applyAspect()
@@ -661,6 +669,7 @@ class MpvEngine(private val surfaceView: SurfaceView, private val context: Conte
             lib.addObserver(obs)
             observeProperties(lib)
             lib.setPropertyDouble("speed", speed.coerceAtLeast(0.25f).toDouble())
+            if (muted) lib.setPropertyBoolean("mute", true)
             if (paused) lib.setPropertyBoolean("pause", true)
         } catch (e: Throwable) {
             runCatching { lib.destroy() }
@@ -829,6 +838,7 @@ class MpvEngine(private val surfaceView: SurfaceView, private val context: Conte
                     applyAspect()
                     mpv?.let { m ->
                         runCatching { m.setPropertyDouble("speed", speed.coerceAtLeast(0.25f).toDouble()) }
+                        runCatching { m.setPropertyBoolean("mute", muted) }
                         runCatching { m.setPropertyBoolean("pause", shouldPause) }
                     }
                     val seek = pendingSeekMs
