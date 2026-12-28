@@ -91,9 +91,10 @@ IPTV Smarters Pro / WHMCS Smarters.
 * Responses are cached in Room for 30 days (misses for 7 days) and requests are throttled
 
 ### Languages
-* 18 locales (all 408 strings translated): English (default), Français, Español, Deutsch,
-  Italiano, Português, Русский, العربية, فارسی, Türkçe, Polski, Nederlands, Українська,
-  Svenska, Dansk, Čeština, Română, Ελληνικά
+* 24 locales (all 408 strings translated): English (default), Français, Español,
+  Español (Latinoamérica), Deutsch, Italiano, Português (Portugal), Português (Brasil),
+  Русский, العربية, فارسی, Türkçe, Polski, Nederlands, Українська, Svenska, Dansk,
+  Čeština, Română, Ελληνικά, 简体中文, हिन्दी, 한국어, 日本語
 * In-app language picker (Settings → Language) using AppCompat per-app locales, plus the
   Android 13+ system per-app language screen (`localeConfig`)
 
@@ -280,7 +281,7 @@ left out:
 | Alternative login modes (OneStream B2C, Amazon Cognito) | not implemented (Xtream Codes + M3U + LAN QR setup) |
 | TMDB metadata | optional, user-supplied key / proxy / key file (no key in the APK) |
 | Downloads / DVR recording, external storage import | not implemented |
-| UI languages | 18 locales with in-app language picker (408/408 strings each) |
+| UI languages | 24 locales with in-app language picker (408/408 strings each) |
 
 Honest notes:
 

@@ -32,7 +32,7 @@ app/src/main/java/dev/openstream/tv/
 │   ├── player/               PlayerEngine, ExoEngine, MpvEngine, MpvOptions, SeekHelper, PlayerActivity
 │   ├── profiles/             ProfilesActivity
 │   └── settings/             SettingsActivity
-├── util/                     Format.kt, Languages.kt (18 locales, 408/408 each), PrefExt.kt
+├── util/                     Format.kt, Languages.kt (24 locales, 408/408 each), PrefExt.kt
 └── work/                     BackgroundRefresh.kt (WorkManager)
 ```
 
@@ -70,4 +70,4 @@ export JAVA_HOME="${JAVA_HOME:-$HOME/tools/jdk-17.0.21.1+2}"
   - Keep `exoView` / `mpvView` non-focusable in `PlayerActivity`; handle `DPAD_CENTER`/`ENTER` (show controls without triggering an instant click on `btnPlay`), `MEDIA_PLAY_PAUSE`, `CAPTIONS`, `INFO`, and `MENU` in `dispatchKeyEvent`.
   - Back closes drawers/panels first, fades controls out (`260ms`), and keeps a short grace period before exiting playback.
   - Auto-focus primary actions (`btnPlay` in `PlayerActivity`, `playBtn` in `DetailsActivity`) and avoid `notifyDataSetChanged()` when moving focus in `EpgActivity`.
-- **Localization:** All 18 locales (`res/values/strings.xml` + `values-{ar,cs,da,de,el,es,fa,fr,it,nl,pl,pt,ro,ru,sv,tr,uk}/strings.xml`) must stay at 100% key and format-specifier parity (`408` entries each) and match `Languages.kt` + `res/xml/locales_config.xml`.
+- **Localization:** All 24 locales (`res/values/strings.xml` + `values-{ar,b+es+419,cs,da,de,el,es,fa,fr,hi,it,ja,ko,nl,pl,pt,pt-rBR,ro,ru,sv,tr,uk,zh-rCN}/strings.xml`) must stay at 100% key and format-specifier parity (`408` entries each) and match `Languages.kt` + `res/xml/locales_config.xml`.
