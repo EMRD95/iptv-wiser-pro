@@ -5,7 +5,7 @@ Ultra fast, lightweight, free, and open-source IPTV player for Android TV, phone
 Made to run smoothly even on cheap **1.5 GB RAM TV boxes**: opens in **~0.5 s** with no splash screen, loads **300,000 channels, movies, and series in 2.44 s**, and stays **under 60 MB of RAM** during import.
 
 * **Easy setup:** Xtream Codes, M3U URLs, and local files, with multiple playlists and QR code / 6-digit PIN login from your phone or PC (no typing on a TV remote)
-* **Built for TV remotes:** smooth, natural navigation designed for everyday use
+* **Smooth on TV and mobile:** natural navigation whether you use a TV remote or touchscreen
 * **Live TV:** clean categories (hide, reorder, sort, or restore provider order), live preview, random channel surfing with back/forward history, swipe zapping, TV guide with reminders, catch-up, 4-screen view, and PiP on phones
 * **Movies & Series:** fast search, poster or list view, resume watching, subtitles, parental PIN lock, built-in speed test, and local settings backup
 * **Smooth playback:** handles tricky live streams that show a black screen in other players, with hardware acceleration
