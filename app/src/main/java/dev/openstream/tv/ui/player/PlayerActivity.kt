@@ -79,6 +79,8 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
         const val EXTRA_RANDOM_MODE = "random_mode"
         const val EXTRA_RANDOM_SCOPE_ALL = "random_scope_all"
         const val EXTRA_START_PORTRAIT = "start_portrait"
+        private const val STATE_RESUME_MS = "state_resume_ms"
+        private const val STATE_PLAY_WHEN_READY = "state_play_when_ready"
         private const val ACTION_PIP_CONTROL = "dev.openstream.tv.PIP_CONTROL"
         private const val EXTRA_PIP_CMD = "pip_cmd"
         private const val PIP_CMD_PLAY_PAUSE = 1
@@ -145,6 +147,9 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
     private var directUrl: String = ""
     private var resolvedUrl: String = ""
     private var resumeMs: Long = 0L
+    private var lastKnownPosMs: Long = 0L
+    private var lastKnownDurMs: Long = 0L
+    private var restoredFromSavedState: Boolean = false
 
     private var liveChannels: List<LiveStreamEntity> = emptyList()
     private var currentChannelIndex: Int = 0
@@ -243,6 +248,15 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
         epgChannelId = intent.getStringExtra(EXTRA_EPG_CHANNEL_ID) ?: ""
         directUrl = intent.getStringExtra(EXTRA_URL) ?: ""
         resumeMs = intent.getLongExtra(EXTRA_RESUME_MS, 0L)
+        if (savedInstanceState != null) {
+            val savedPos = savedInstanceState.getLong(STATE_RESUME_MS, 0L)
+            if (savedPos > 0L) {
+                resumeMs = savedPos
+                lastKnownPosMs = savedPos
+                restoredFromSavedState = true
+            }
+            playWhenReady = savedInstanceState.getBoolean(STATE_PLAY_WHEN_READY, true)
+        }
         randomMode = intent.getBooleanExtra(EXTRA_RANDOM_MODE, false)
         randomScopeAll = intent.getBooleanExtra(EXTRA_RANDOM_SCOPE_ALL, false)
 
@@ -410,6 +424,11 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
     }
 
     private fun askResumeOrPlay(savedMs: Long) {
+        if (restoredFromSavedState) {
+            restoredFromSavedState = false
+            startPlayback(resumeOverride = savedMs.coerceAtLeast(0L))
+            return
+        }
         if (savedMs > 60_000L) {
             MaterialAlertDialogBuilder(this)
                 .setTitle(R.string.resume_playback_title)
@@ -527,13 +546,17 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
         if (touchTrackingSeekBar || System.currentTimeMillis() - lastUserSeekAtMs < 700L) return
         val pos = e.position()
         val dur = e.duration()
-        if (dur > 0) {
+        if (pos > 0L) lastKnownPosMs = pos
+        if (dur > 0L) lastKnownDurMs = dur
+        val displayPos = if (pos > 0L) pos else lastKnownPosMs
+        val displayDur = if (dur > 0L) dur else lastKnownDurMs
+        if (displayDur > 0) {
             b.seekBar.max = 1000
-            b.seekBar.progress = ((pos.toFloat() / dur.toFloat()) * 1000).toInt().coerceIn(0, 1000)
-            b.posText.text = Format.duration(pos)
-            b.durText.text = Format.duration(dur)
+            b.seekBar.progress = ((displayPos.toFloat() / displayDur.toFloat()) * 1000).toInt().coerceIn(0, 1000)
+            b.posText.text = Format.duration(displayPos)
+            b.durText.text = Format.duration(displayDur)
         } else {
-            b.posText.text = Format.duration(pos)
+            b.posText.text = Format.duration(displayPos)
             b.durText.text = "--:--"
         }
     }
@@ -826,8 +849,10 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
                 touchTrackingSeekBar = false
                 val dur = engine?.duration() ?: 0L
                 if (dur > 0 && seekBar != null) {
+                    val target = dur * seekBar.progress / 1000L
                     lastUserSeekAtMs = System.currentTimeMillis()
-                    engine?.seekTo(dur * seekBar.progress / 1000L)
+                    lastKnownPosMs = target
+                    engine?.seekTo(target)
                 }
                 seekOriginMs = -1L
                 handler.removeCallbacks(hideSeekHintRunnable)
@@ -913,8 +938,10 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
     private fun togglePlayPause() {
         val e = engine ?: return
         if (e.isPlaying()) {
+            playWhenReady = false
             e.pause()
         } else {
+            playWhenReady = true
             e.play()
         }
         updatePlayIcon()
@@ -1603,9 +1630,13 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
 
     private fun saveProgress(forceFinished: Boolean = false) {
         if (kind == KIND_LIVE) return
-        val e = engine ?: return
-        val pos = e.position()
-        val dur = e.duration()
+        val e = engine
+        val enginePos = e?.position() ?: 0L
+        val engineDur = e?.duration() ?: 0L
+        if (enginePos > 0L) lastKnownPosMs = enginePos
+        if (engineDur > 0L) lastKnownDurMs = engineDur
+        val pos = if (enginePos > 0L) enginePos else lastKnownPosMs
+        val dur = if (engineDur > 0L) engineDur else lastKnownDurMs
         if (pos <= 1500L && !forceFinished) return
         val entity = when (kind) {
             KIND_MOVIE -> ContinueWatchingEntity(
@@ -1636,12 +1667,15 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
                 updatedAt = System.currentTimeMillis()
             )
         }
-        lifecycleScope.launch(Dispatchers.IO) {
+        val dao = db.continueDao()
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO).launch {
             val finished = forceFinished || (dur > 0 && pos >= dur - 15_000L)
-            if (finished) {
-                db.continueDao().delete(profileId, entity.kind, entity.streamId)
-            } else {
-                db.continueDao().upsert(entity)
+            runCatching {
+                if (finished) {
+                    dao.delete(profileId, entity.kind, entity.streamId)
+                } else {
+                    dao.upsert(entity)
+                }
             }
         }
     }
@@ -1893,6 +1927,7 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
         seekOriginMs = -1L
         if (target >= 0L) {
             lastUserSeekAtMs = System.currentTimeMillis()
+            lastKnownPosMs = target
             engine?.seekTo(target)
         }
         handler.removeCallbacks(hideSeekHintRunnable)
@@ -2029,6 +2064,15 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
             setControlsVisible(true)
         }
         applyAspect()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        if (!isLive) {
+            val pos = engine?.position()?.takeIf { it > 0L } ?: lastKnownPosMs
+            if (pos > 0L) outState.putLong(STATE_RESUME_MS, pos)
+            outState.putBoolean(STATE_PLAY_WHEN_READY, playWhenReady)
+        }
     }
 
     override fun onPause() {

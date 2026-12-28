@@ -271,4 +271,53 @@ class MpvOptionsTest {
         assertEquals("−2:00", s.formatDelta(-120_000L))
         assertEquals("+1:30", s.formatDelta(90_000L))
     }
+
+    @Test
+    fun surfaceDestroySnapshotsVodStateWithoutClobberingOnSecondDestroyOrLive() {
+        // Active VOD preserves live timestamp, tracks, and paused state.
+        val vod = MpvEngine.snapshotForSurfaceDestroy(
+            loaded = true,
+            isLive = false,
+            livePosMs = 245_000L,
+            cachedPosMs = 240_000L,
+            existingPendingSeekMs = -1L,
+            audioTrackId = 2,
+            existingPendingAudioId = -1,
+            subtitleTrackId = 3,
+            existingPendingSubId = -1,
+            paused = false
+        )
+        assertEquals(245_000L, vod?.seekMs)
+        assertEquals(2, vod?.audioTrackId)
+        assertEquals(3, vod?.subtitleTrackId)
+        assertFalse(vod!!.wasPaused)
+
+        // Falls back to cached timePosMs when mpv returns 0 during pause/teardown.
+        val fallback = MpvEngine.snapshotForSurfaceDestroy(
+            loaded = true,
+            isLive = false,
+            livePosMs = 0L,
+            cachedPosMs = 180_000L,
+            existingPendingSeekMs = -1L,
+            audioTrackId = 0,
+            existingPendingAudioId = 2,
+            subtitleTrackId = 0,
+            existingPendingSubId = 3,
+            paused = true
+        )
+        assertEquals(180_000L, fallback?.seekMs)
+        assertEquals(2, fallback?.audioTrackId)
+        assertEquals(3, fallback?.subtitleTrackId)
+        assertTrue(fallback!!.wasPaused)
+
+        // Repeated surfaceDestroyed while unloaded or live stream must return null.
+        assertEquals(
+            null,
+            MpvEngine.snapshotForSurfaceDestroy(false, false, 0L, 0L, 180_000L, 0, 2, 0, 3, false)
+        )
+        assertEquals(
+            null,
+            MpvEngine.snapshotForSurfaceDestroy(true, true, 90_000L, 90_000L, -1L, 1, -1, 1, -1, false)
+        )
+    }
 }

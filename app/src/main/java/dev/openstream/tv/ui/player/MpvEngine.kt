@@ -206,6 +206,40 @@ class MpvEngine(private val surfaceView: SurfaceView, private val context: Conte
             Thread(r, "mpv-shutdown").apply { isDaemon = true }
         }
 
+        internal data class SurfaceResumeSnapshot(
+            val seekMs: Long,
+            val audioTrackId: Int,
+            val subtitleTrackId: Int,
+            val wasPaused: Boolean
+        )
+
+        internal fun snapshotForSurfaceDestroy(
+            loaded: Boolean,
+            isLive: Boolean,
+            livePosMs: Long,
+            cachedPosMs: Long,
+            existingPendingSeekMs: Long,
+            audioTrackId: Int,
+            existingPendingAudioId: Int,
+            subtitleTrackId: Int,
+            existingPendingSubId: Int,
+            paused: Boolean
+        ): SurfaceResumeSnapshot? {
+            if (!loaded || isLive) return null
+            val pos = when {
+                livePosMs > 1500L -> livePosMs
+                cachedPosMs > 1500L -> cachedPosMs
+                existingPendingSeekMs > 1500L -> existingPendingSeekMs
+                else -> -1L
+            }
+            return SurfaceResumeSnapshot(
+                seekMs = pos,
+                audioTrackId = if (audioTrackId > 0) audioTrackId else existingPendingAudioId,
+                subtitleTrackId = if (subtitleTrackId > 0) subtitleTrackId else existingPendingSubId,
+                wasPaused = paused
+            )
+        }
+
         fun canReuseCore(prev: MpvOptions.Request?, next: MpvOptions.Request): Boolean {
             if (prev == null) return false
             return prev.userAgent == next.userAgent &&
@@ -229,6 +263,7 @@ class MpvEngine(private val surfaceView: SurfaceView, private val context: Conte
     private var pendingSeekMs: Long = -1
     private var pendingAudioTrackId: Int = -1
     private var pendingSubtitleTrackId: Int = -1
+    @Volatile private var restorePausedOnLoad: Boolean = false
     @Volatile private var subDelayMs: Long = 0L
     @Volatile private var lastSubText: String = ""
     @Volatile private var currentVideoAspect: Float = 0f
@@ -254,13 +289,46 @@ class MpvEngine(private val surfaceView: SurfaceView, private val context: Conte
         override fun surfaceDestroyed(holder: SurfaceHolder) {
             surfaceReady = false
             // Never call detachSurface() (wid=0) on a running mediacodec_embed VO: mpv asserts and SIGABRTs.
-            // Stop playback cleanly so the VO releases the window before Android destroys the Surface.
+            // Stop playback cleanly so the VO releases the window before Android destroys the Surface,
+            // while caching VOD position, tracks, and pause state for seamless reload on return.
             if (!released) {
-                loaded = false
-                isSwitching = false
-                mpv?.let {
-                    runCatching { it.setPropertyBoolean("pause", true) }
-                    runCatching { it.command(arrayOf("stop")) }
+                val m = mpv
+                if (m != null) {
+                    val livePos = if (loaded && !isSwitching) {
+                        runCatching { m.getPropertyDouble("time-pos") }.getOrNull()
+                            ?.takeIf { !it.isNaN() && it > 0.0 }
+                            ?.let { (it * 1000.0).toLong() } ?: 0L
+                    } else {
+                        0L
+                    }
+                    val snap = snapshotForSurfaceDestroy(
+                        loaded = loaded,
+                        isLive = request?.isLive == true,
+                        livePosMs = livePos,
+                        cachedPosMs = timePosMs,
+                        existingPendingSeekMs = pendingSeekMs,
+                        audioTrackId = if (loaded) currentAudioTrackId() else 0,
+                        existingPendingAudioId = pendingAudioTrackId,
+                        subtitleTrackId = if (loaded) currentSubtitleTrackId() else 0,
+                        existingPendingSubId = pendingSubtitleTrackId,
+                        paused = paused
+                    )
+                    if (snap != null) {
+                        if (snap.seekMs > 1500L) {
+                            pendingSeekMs = snap.seekMs
+                            timePosMs = snap.seekMs
+                        }
+                        pendingAudioTrackId = snap.audioTrackId
+                        pendingSubtitleTrackId = snap.subtitleTrackId
+                        restorePausedOnLoad = snap.wasPaused
+                    }
+                    loaded = false
+                    isSwitching = false
+                    runCatching { m.setPropertyBoolean("pause", true) }
+                    runCatching { m.command(arrayOf("stop")) }
+                } else {
+                    loaded = false
+                    isSwitching = false
                 }
             }
         }
@@ -299,6 +367,7 @@ class MpvEngine(private val surfaceView: SurfaceView, private val context: Conte
         pendingSeekMs = if (startMs > 0) startMs else -1
         pendingAudioTrackId = -1
         pendingSubtitleTrackId = -1
+        restorePausedOnLoad = false
         subDelayMs = 0L
         emitSubtitleText("")
         val appPrefs = AppPrefs(context)
@@ -341,14 +410,16 @@ class MpvEngine(private val surfaceView: SurfaceView, private val context: Conte
 
     override fun play() {
         paused = false
+        restorePausedOnLoad = false
         mpv?.let { m ->
             runCatching { m.setPropertyBoolean("pause", false) }
-            if (!loaded && request != null) loadFile()
+            if (!loaded && surfaceReady && request != null) loadFile()
         }
     }
 
     override fun pause() {
         paused = true
+        restorePausedOnLoad = true
         mpv?.let { m -> runCatching { m.setPropertyBoolean("pause", true) } }
     }
 
@@ -367,9 +438,12 @@ class MpvEngine(private val surfaceView: SurfaceView, private val context: Conte
     }
 
     override fun position(): Long {
-        mpv?.let { m ->
-            val d = runCatching { m.getPropertyDouble("time-pos") }.getOrNull()
-            if (d != null && !d.isNaN()) timePosMs = (d * 1000).toLong()
+        if (!loaded && pendingSeekMs > 0L) return pendingSeekMs
+        if (loaded && !isSwitching) {
+            mpv?.let { m ->
+                val d = runCatching { m.getPropertyDouble("time-pos") }.getOrNull()
+                if (d != null && !d.isNaN() && d >= 0.0) timePosMs = (d * 1000).toLong()
+            }
         }
         return timePosMs
     }
@@ -710,7 +784,9 @@ class MpvEngine(private val surfaceView: SurfaceView, private val context: Conte
         override fun eventProperty(property: String, value: Double) {
             if (released || gen != coreGeneration) return
             when (property) {
-                "time-pos" -> if (!value.isNaN()) timePosMs = (value * 1000).toLong()
+                "time-pos" -> if (loaded && !isSwitching && !value.isNaN() && value >= 0.0) {
+                    timePosMs = (value * 1000).toLong()
+                }
                 "duration" -> if (!value.isNaN() && value > 0) durationMs = (value * 1000).toLong()
                 "video-params/aspect" -> if (!value.isNaN() && value > 0.0) { videoParamAspect = value; updateVideoAspect() }
                 "video-params/par" -> if (!value.isNaN() && value > 0.0) { videoPar = value; updateVideoAspect() }
@@ -747,12 +823,18 @@ class MpvEngine(private val surfaceView: SurfaceView, private val context: Conte
                     loaded = true
                     isSwitching = false
                     ended = false
-                    paused = false
+                    val shouldPause = restorePausedOnLoad
+                    restorePausedOnLoad = false
+                    paused = shouldPause
                     applyAspect()
-                    mpv?.let { runCatching { it.setPropertyDouble("speed", speed.coerceAtLeast(0.25f).toDouble()) } }
+                    mpv?.let { m ->
+                        runCatching { m.setPropertyDouble("speed", speed.coerceAtLeast(0.25f).toDouble()) }
+                        runCatching { m.setPropertyBoolean("pause", shouldPause) }
+                    }
                     val seek = pendingSeekMs
                     pendingSeekMs = -1
                     if (seek > 1500) {
+                        timePosMs = seek
                         mpv?.let { runCatching { it.command(arrayOf("seek", String.format(Locale.US, "%.3f", seek / 1000.0), "absolute", "exact")) } }
                     }
                     val restoreAid = pendingAudioTrackId
