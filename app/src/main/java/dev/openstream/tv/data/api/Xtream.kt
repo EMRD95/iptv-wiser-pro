@@ -189,7 +189,7 @@ class XtreamClient(
     val baseUrl: String get() = resolvedBaseUrl
 
     private val customUa: Boolean = userAgent.isNotBlank() && userAgent.trim() != DEFAULT_USER_AGENT
-    private var activeUa: String = userAgent.trim().ifBlank { DEFAULT_USER_AGENT }
+    @Volatile private var activeUa: String = userAgent.trim().ifBlank { DEFAULT_USER_AGENT }
 
     private val http: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -310,9 +310,9 @@ class XtreamClient(
                         throw XtreamException("HTTP ${resp.code}", resp.code)
                     }
                     val body = resp.body ?: throw XtreamException("Empty server response")
-                    BufferedInputStream(body.byteStream(), 65_536).use { input ->
-                        BufferedOutputStream(FileOutputStream(tmp), 65_536).use { output ->
-                            val buf = ByteArray(65_536)
+                    BufferedInputStream(body.byteStream(), 131_072).use { input ->
+                        BufferedOutputStream(FileOutputStream(tmp), 131_072).use { output ->
+                            val buf = ByteArray(131_072)
                             var total = 0L
                             var lastReport = 0L
                             while (true) {

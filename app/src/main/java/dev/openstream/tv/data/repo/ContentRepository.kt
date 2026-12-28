@@ -15,8 +15,11 @@ import dev.openstream.tv.data.db.ProfileEntity
 import dev.openstream.tv.data.db.SeriesCategoryEntity
 import dev.openstream.tv.data.db.SeriesStreamEntity
 import dev.openstream.tv.data.api.XtreamClient
+import dev.openstream.tv.data.api.XtreamJsonScanner
 import dev.openstream.tv.data.prefs.AppPrefs
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
@@ -294,32 +297,52 @@ class ContentRepository(
             }
         }
 
-        // ---- Live ----
-        _syncState.value = SyncState.Running("Live categories", step = "live")
-        val liveCats = c.liveCategories()
-        val liveCount = syncXtreamLive(profile.id, c, liveCats)
+        // Download categories and stream JSON payloads concurrently straight to disk, then ingest
+        // each payload via a compiled SQLite statement so RAM stays flat even on 300k+ panels.
+        _syncState.value = SyncState.Running("Live channels", step = "live")
+        val downloaded = coroutineScope {
+            val liveCatsDef = async(Dispatchers.IO) { c.liveCategories() }
+            val vodCatsDef = async(Dispatchers.IO) { c.vodCategories() }
+            val seriesCatsDef = async(Dispatchers.IO) { c.seriesCategories() }
+            val liveFileDef = async(Dispatchers.IO) {
+                runCatching {
+                    c.downloadActionToFile("get_live_streams") { bytes ->
+                        _syncState.value = SyncState.Running("Live channels", step = "live", bytesRead = bytes)
+                    }
+                }
+            }
+            val vodFileDef = async(Dispatchers.IO) {
+                runCatching { c.downloadActionToFile("get_vod_streams") }
+            }
+            val seriesFileDef = async(Dispatchers.IO) {
+                runCatching { c.downloadActionToFile("get_series") }
+            }
+            Triple(
+                liveCatsDef.await() to liveFileDef.await(),
+                vodCatsDef.await() to vodFileDef.await(),
+                seriesCatsDef.await() to seriesFileDef.await()
+            )
+        }
 
-        // ---- Movies ----
-        _syncState.value = SyncState.Running(
-            "Movie categories",
-            step = "movies",
-            liveDone = true,
-            liveCount = liveCount
-        )
-        val movieCats = c.vodCategories()
-        val moviesCount = syncXtreamMovies(profile.id, c, movieCats, liveCount)
+        val liveFile = downloaded.first.second.getOrElse {
+            downloaded.second.second.getOrNull()?.delete()
+            downloaded.third.second.getOrNull()?.delete()
+            throw it
+        }
+        val vodFile = downloaded.second.second.getOrElse {
+            liveFile.delete()
+            downloaded.third.second.getOrNull()?.delete()
+            throw it
+        }
+        val seriesFile = downloaded.third.second.getOrElse {
+            liveFile.delete()
+            vodFile.delete()
+            throw it
+        }
 
-        // ---- Series ----
-        _syncState.value = SyncState.Running(
-            "Series categories",
-            step = "series",
-            liveDone = true,
-            moviesDone = true,
-            liveCount = liveCount,
-            moviesCount = moviesCount
-        )
-        val seriesCats = c.seriesCategories()
-        val seriesCount = syncXtreamSeries(profile.id, c, seriesCats, liveCount, moviesCount)
+        val liveCount = syncXtreamLive(profile.id, c, downloaded.first.first, liveFile)
+        val moviesCount = syncXtreamMovies(profile.id, c, downloaded.second.first, vodFile, liveCount)
+        val seriesCount = syncXtreamSeries(profile.id, c, downloaded.third.first, seriesFile, liveCount, moviesCount)
 
         return Triple(liveCount, moviesCount, seriesCount)
     }
@@ -327,14 +350,12 @@ class ContentRepository(
     private suspend fun syncXtreamLive(
         profileId: Long,
         c: XtreamClient,
-        cats: List<dev.openstream.tv.data.api.XtCategory>
+        cats: List<dev.openstream.tv.data.api.XtCategory>,
+        mainFile: File
     ): Int {
         _syncState.value = SyncState.Running("Live channels", step = "live")
         val files = ArrayList<File>()
         try {
-            val mainFile = c.downloadActionToFile("get_live_streams") { bytes ->
-                _syncState.value = SyncState.Running("Live channels", step = "live", bytesRead = bytes)
-            }
             files.add(mainFile)
             val validMain = XtreamClient.isJsonArrayFile(mainFile)
             val mainEmpty = !validMain || (XtreamClient.openJsonArrayReader(mainFile)?.use { !it.hasNext() } ?: true)
@@ -366,35 +387,72 @@ class ContentRepository(
                         restricted = isAdultName(cat.name)
                     )
                 }
-                db.liveDao().clearStreams(profileId)
+                val sqlDb = db.openHelper.writableDatabase
+                val soleProfile = !hasOtherProfileRows(sqlDb, "live_streams", profileId)
+                if (soleProfile) {
+                    sqlDb.execSQL("DELETE FROM live_streams")
+                    sqlDb.execSQL("DROP INDEX IF EXISTS `index_live_streams_profileId_categoryId_streamId`")
+                    sqlDb.execSQL("DROP INDEX IF EXISTS `index_live_streams_profileId_name`")
+                } else {
+                    db.liveDao().clearStreams(profileId)
+                }
                 db.liveDao().clearCategories(profileId)
                 chunked(catEntities, 300) { db.liveDao().insertCategories(it) }
-                for (f in files) {
-                    val reader = XtreamClient.openJsonArrayReader(f) ?: continue
-                    reader.use { r ->
-                        while (true) {
-                            val batch = XtreamClient.readLiveBatch(r, XtreamClient.STREAM_BATCH_SIZE)
-                            if (batch.isEmpty()) break
-                            val basePos = inserted
-                            val entities = batch.mapIndexed { i, s ->
-                                LiveStreamEntity(
-                                    profileId = profileId,
-                                    streamId = s.streamId,
-                                    name = s.name,
-                                    icon = s.icon,
-                                    epgChannelId = s.epgChannelId,
-                                    categoryId = s.categoryId,
-                                    num = s.num,
-                                    tvArchive = s.tvArchive,
-                                    tvArchiveDuration = s.tvArchiveDuration,
-                                    added = s.added,
-                                    isAdult = s.isAdult || isAdultName(s.name),
-                                    position = basePos + i
-                                )
+                val stmt = sqlDb.compileStatement(
+                    "INSERT INTO live_streams (profileId, streamId, name, icon, epgChannelId, categoryId, num, tvArchive, tvArchiveDuration, added, url, isAdult, position) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)"
+                )
+                val stmtBatch = sqlDb.compileStatement(
+                    "INSERT INTO live_streams (profileId, streamId, name, icon, epgChannelId, categoryId, num, tvArchive, tvArchiveDuration, added, url, isAdult, position) VALUES $LIVE_BATCH_PLACEHOLDERS"
+                )
+                val liveStreamIds = Array(INSERT_BATCH_SIZE) { "" }
+                val liveNames = Array(INSERT_BATCH_SIZE) { "" }
+                val liveIcons = Array(INSERT_BATCH_SIZE) { "" }
+                val liveEpgIds = Array(INSERT_BATCH_SIZE) { "" }
+                val liveCatIds = Array(INSERT_BATCH_SIZE) { "" }
+                val liveNums = IntArray(INSERT_BATCH_SIZE)
+                val liveArchive = BooleanArray(INSERT_BATCH_SIZE)
+                val liveArchiveDur = IntArray(INSERT_BATCH_SIZE)
+                val liveAdded = Array(INSERT_BATCH_SIZE) { "" }
+                val liveAdult = BooleanArray(INSERT_BATCH_SIZE)
+                val livePos = IntArray(INSERT_BATCH_SIZE)
+                var batchIdx = 0
+                try {
+                    sqlDb.execSQL("PRAGMA cache_size = -16384")
+                    for (f in files) {
+                        XtreamJsonScanner.scanLiveArray(f) { streamId, name, icon, epgChannelId, categoryId, num, tvArchive, tvArchiveDuration, added, isAdult ->
+                            val b = batchIdx * LIVE_COLS
+                            stmtBatch.bindLong(b + 1, profileId)
+                            stmtBatch.bindString(b + 2, streamId)
+                            stmtBatch.bindString(b + 3, name)
+                            stmtBatch.bindString(b + 4, icon)
+                            stmtBatch.bindString(b + 5, epgChannelId)
+                            stmtBatch.bindString(b + 6, categoryId)
+                            stmtBatch.bindLong(b + 7, num.toLong())
+                            stmtBatch.bindLong(b + 8, if (tvArchive) 1L else 0L)
+                            stmtBatch.bindLong(b + 9, tvArchiveDuration.toLong())
+                            stmtBatch.bindString(b + 10, added)
+                            stmtBatch.bindString(b + 11, "")
+                            val adultFlag = isAdult || isAdultName(name)
+                            stmtBatch.bindLong(b + 12, if (adultFlag) 1L else 0L)
+                            stmtBatch.bindLong(b + 13, inserted.toLong())
+                            liveStreamIds[batchIdx] = streamId
+                            liveNames[batchIdx] = name
+                            liveIcons[batchIdx] = icon
+                            liveEpgIds[batchIdx] = epgChannelId
+                            liveCatIds[batchIdx] = categoryId
+                            liveNums[batchIdx] = num
+                            liveArchive[batchIdx] = tvArchive
+                            liveArchiveDur[batchIdx] = tvArchiveDuration
+                            liveAdded[batchIdx] = added
+                            liveAdult[batchIdx] = adultFlag
+                            livePos[batchIdx] = inserted
+                            batchIdx++
+                            inserted++
+                            if (batchIdx == INSERT_BATCH_SIZE) {
+                                stmtBatch.execute()
+                                batchIdx = 0
                             }
-                            db.liveDao().insertStreams(entities)
-                            inserted += entities.size
-                            if (inserted % 2000 < XtreamClient.STREAM_BATCH_SIZE) {
+                            if ((inserted and 4095) == 0) {
                                 _syncState.value = SyncState.Running(
                                     "Live channels",
                                     current = inserted,
@@ -404,6 +462,30 @@ class ContentRepository(
                             }
                         }
                     }
+                    for (i in 0 until batchIdx) {
+                        stmt.bindLong(1, profileId)
+                        stmt.bindString(2, liveStreamIds[i])
+                        stmt.bindString(3, liveNames[i])
+                        stmt.bindString(4, liveIcons[i])
+                        stmt.bindString(5, liveEpgIds[i])
+                        stmt.bindString(6, liveCatIds[i])
+                        stmt.bindLong(7, liveNums[i].toLong())
+                        stmt.bindLong(8, if (liveArchive[i]) 1L else 0L)
+                        stmt.bindLong(9, liveArchiveDur[i].toLong())
+                        stmt.bindString(10, liveAdded[i])
+                        stmt.bindString(11, "")
+                        stmt.bindLong(12, if (liveAdult[i]) 1L else 0L)
+                        stmt.bindLong(13, livePos[i].toLong())
+                        stmt.execute()
+                    }
+                    if (soleProfile) {
+                        sqlDb.execSQL("CREATE INDEX IF NOT EXISTS `index_live_streams_profileId_categoryId_streamId` ON `live_streams` (`profileId`, `categoryId`, `streamId`)")
+                        sqlDb.execSQL("CREATE INDEX IF NOT EXISTS `index_live_streams_profileId_name` ON `live_streams` (`profileId`, `name`)")
+                    }
+                } finally {
+                    stmtBatch.close()
+                    stmt.close()
+                    runCatching { sqlDb.execSQL("PRAGMA cache_size = -2000") }
                 }
             }
             return inserted
@@ -416,20 +498,12 @@ class ContentRepository(
         profileId: Long,
         c: XtreamClient,
         cats: List<dev.openstream.tv.data.api.XtCategory>,
+        mainFile: File,
         liveCount: Int
     ): Int {
         _syncState.value = SyncState.Running("Movies", step = "movies", liveDone = true, liveCount = liveCount)
         val files = ArrayList<File>()
         try {
-            val mainFile = c.downloadActionToFile("get_vod_streams") { bytes ->
-                _syncState.value = SyncState.Running(
-                    "Movies",
-                    step = "movies",
-                    liveDone = true,
-                    liveCount = liveCount,
-                    bytesRead = bytes
-                )
-            }
             files.add(mainFile)
             val validMain = XtreamClient.isJsonArrayFile(mainFile)
             val mainEmpty = !validMain || (XtreamClient.openJsonArrayReader(mainFile)?.use { !it.hasNext() } ?: true)
@@ -460,33 +534,69 @@ class ContentRepository(
                         restricted = isAdultName(cat.name)
                     )
                 }
-                db.movieDao().clearStreams(profileId)
+                val sqlDb = db.openHelper.writableDatabase
+                val soleProfile = !hasOtherProfileRows(sqlDb, "movie_streams", profileId)
+                if (soleProfile) {
+                    sqlDb.execSQL("DELETE FROM movie_streams")
+                    sqlDb.execSQL("DROP INDEX IF EXISTS `index_movie_streams_profileId_categoryId_streamId`")
+                    sqlDb.execSQL("DROP INDEX IF EXISTS `index_movie_streams_profileId_name`")
+                } else {
+                    db.movieDao().clearStreams(profileId)
+                }
                 db.movieDao().clearCategories(profileId)
                 chunked(catEntities, 300) { db.movieDao().insertCategories(it) }
-                for (f in files) {
-                    val reader = XtreamClient.openJsonArrayReader(f) ?: continue
-                    reader.use { r ->
-                        while (true) {
-                            val batch = XtreamClient.readMovieBatch(r, XtreamClient.STREAM_BATCH_SIZE)
-                            if (batch.isEmpty()) break
-                            val entities = batch.map { s ->
-                                MovieStreamEntity(
-                                    profileId = profileId,
-                                    streamId = s.streamId,
-                                    name = s.name,
-                                    icon = s.icon,
-                                    categoryId = s.categoryId,
-                                    containerExtension = s.containerExtension,
-                                    rating = s.rating,
-                                    added = s.added,
-                                    tmdbId = s.tmdbId,
-                                    num = s.num,
-                                    isAdult = s.isAdult || isAdultName(s.name)
-                                )
+                val stmt = sqlDb.compileStatement(
+                    "INSERT INTO movie_streams (profileId, streamId, name, icon, categoryId, containerExtension, rating, added, tmdbId, num, url, isAdult) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)"
+                )
+                val stmtBatch = sqlDb.compileStatement(
+                    "INSERT INTO movie_streams (profileId, streamId, name, icon, categoryId, containerExtension, rating, added, tmdbId, num, url, isAdult) VALUES $MOVIE_BATCH_PLACEHOLDERS"
+                )
+                val movieStreamIds = Array(INSERT_BATCH_SIZE) { "" }
+                val movieNames = Array(INSERT_BATCH_SIZE) { "" }
+                val movieIcons = Array(INSERT_BATCH_SIZE) { "" }
+                val movieCatIds = Array(INSERT_BATCH_SIZE) { "" }
+                val movieExts = Array(INSERT_BATCH_SIZE) { "" }
+                val movieRatings = Array(INSERT_BATCH_SIZE) { "" }
+                val movieAdded = Array(INSERT_BATCH_SIZE) { "" }
+                val movieTmdb = Array(INSERT_BATCH_SIZE) { "" }
+                val movieNums = IntArray(INSERT_BATCH_SIZE)
+                val movieAdult = BooleanArray(INSERT_BATCH_SIZE)
+                var batchIdx = 0
+                try {
+                    sqlDb.execSQL("PRAGMA cache_size = -16384")
+                    for (f in files) {
+                        XtreamJsonScanner.scanMovieArray(f) { streamId, name, icon, categoryId, ext, rating, added, tmdbId, num, isAdult ->
+                            val b = batchIdx * MOVIE_COLS
+                            val adultFlag = isAdult || isAdultName(name)
+                            stmtBatch.bindLong(b + 1, profileId)
+                            stmtBatch.bindString(b + 2, streamId)
+                            stmtBatch.bindString(b + 3, name)
+                            stmtBatch.bindString(b + 4, icon)
+                            stmtBatch.bindString(b + 5, categoryId)
+                            stmtBatch.bindString(b + 6, ext)
+                            stmtBatch.bindString(b + 7, rating)
+                            stmtBatch.bindString(b + 8, added)
+                            stmtBatch.bindString(b + 9, tmdbId)
+                            stmtBatch.bindLong(b + 10, num.toLong())
+                            stmtBatch.bindString(b + 11, "")
+                            stmtBatch.bindLong(b + 12, if (adultFlag) 1L else 0L)
+                            movieStreamIds[batchIdx] = streamId
+                            movieNames[batchIdx] = name
+                            movieIcons[batchIdx] = icon
+                            movieCatIds[batchIdx] = categoryId
+                            movieExts[batchIdx] = ext
+                            movieRatings[batchIdx] = rating
+                            movieAdded[batchIdx] = added
+                            movieTmdb[batchIdx] = tmdbId
+                            movieNums[batchIdx] = num
+                            movieAdult[batchIdx] = adultFlag
+                            batchIdx++
+                            inserted++
+                            if (batchIdx == INSERT_BATCH_SIZE) {
+                                stmtBatch.execute()
+                                batchIdx = 0
                             }
-                            db.movieDao().insertStreams(entities)
-                            inserted += entities.size
-                            if (inserted % 2000 < XtreamClient.STREAM_BATCH_SIZE) {
+                            if ((inserted and 4095) == 0) {
                                 _syncState.value = SyncState.Running(
                                     "Movies",
                                     current = inserted,
@@ -498,6 +608,29 @@ class ContentRepository(
                             }
                         }
                     }
+                    for (i in 0 until batchIdx) {
+                        stmt.bindLong(1, profileId)
+                        stmt.bindString(2, movieStreamIds[i])
+                        stmt.bindString(3, movieNames[i])
+                        stmt.bindString(4, movieIcons[i])
+                        stmt.bindString(5, movieCatIds[i])
+                        stmt.bindString(6, movieExts[i])
+                        stmt.bindString(7, movieRatings[i])
+                        stmt.bindString(8, movieAdded[i])
+                        stmt.bindString(9, movieTmdb[i])
+                        stmt.bindLong(10, movieNums[i].toLong())
+                        stmt.bindString(11, "")
+                        stmt.bindLong(12, if (movieAdult[i]) 1L else 0L)
+                        stmt.execute()
+                    }
+                    if (soleProfile) {
+                        sqlDb.execSQL("CREATE INDEX IF NOT EXISTS `index_movie_streams_profileId_categoryId_streamId` ON `movie_streams` (`profileId`, `categoryId`, `streamId`)")
+                        sqlDb.execSQL("CREATE INDEX IF NOT EXISTS `index_movie_streams_profileId_name` ON `movie_streams` (`profileId`, `name`)")
+                    }
+                } finally {
+                    stmtBatch.close()
+                    stmt.close()
+                    runCatching { sqlDb.execSQL("PRAGMA cache_size = -2000") }
                 }
             }
             return inserted
@@ -510,6 +643,7 @@ class ContentRepository(
         profileId: Long,
         c: XtreamClient,
         cats: List<dev.openstream.tv.data.api.XtCategory>,
+        mainFile: File,
         liveCount: Int,
         moviesCount: Int
     ): Int {
@@ -523,17 +657,6 @@ class ContentRepository(
         )
         val files = ArrayList<File>()
         try {
-            val mainFile = c.downloadActionToFile("get_series") { bytes ->
-                _syncState.value = SyncState.Running(
-                    "Series",
-                    step = "series",
-                    liveDone = true,
-                    moviesDone = true,
-                    liveCount = liveCount,
-                    moviesCount = moviesCount,
-                    bytesRead = bytes
-                )
-            }
             files.add(mainFile)
             val validMain = XtreamClient.isJsonArrayFile(mainFile)
             val mainEmpty = !validMain || (XtreamClient.openJsonArrayReader(mainFile)?.use { !it.hasNext() } ?: true)
@@ -564,40 +687,90 @@ class ContentRepository(
                         restricted = isAdultName(cat.name)
                     )
                 }
-                db.seriesDao().clearStreams(profileId)
+                val sqlDb = db.openHelper.writableDatabase
+                val soleProfile = !hasOtherProfileRows(sqlDb, "series_streams", profileId)
+                if (soleProfile) {
+                    sqlDb.execSQL("DELETE FROM series_streams")
+                    sqlDb.execSQL("DROP INDEX IF EXISTS `index_series_streams_profileId_categoryId_seriesId`")
+                    sqlDb.execSQL("DROP INDEX IF EXISTS `index_series_streams_profileId_name`")
+                } else {
+                    db.seriesDao().clearStreams(profileId)
+                }
                 db.seriesDao().clearCategories(profileId)
                 chunked(catEntities, 300) { db.seriesDao().insertCategories(it) }
-                for (f in files) {
-                    val reader = XtreamClient.openJsonArrayReader(f) ?: continue
-                    reader.use { r ->
-                        while (true) {
-                            val batch = XtreamClient.readSeriesBatch(r, XtreamClient.STREAM_BATCH_SIZE)
-                            if (batch.isEmpty()) break
-                            val entities = batch.map { s ->
-                                SeriesStreamEntity(
-                                    profileId = profileId,
-                                    seriesId = s.seriesId,
-                                    name = s.name,
-                                    cover = s.cover,
-                                    categoryId = s.categoryId,
-                                    plot = s.plot,
-                                    cast = s.cast,
-                                    director = s.director,
-                                    genre = s.genre,
-                                    releaseDate = s.releaseDate,
-                                    lastModified = s.lastModified,
-                                    rating = s.rating,
-                                    backdrop = s.backdrop,
-                                    youtubeTrailer = s.youtubeTrailer,
-                                    episodeRunTime = s.episodeRunTime,
-                                    tmdbId = s.tmdbId,
-                                    num = s.num,
-                                    isAdult = s.isAdult || isAdultName(s.name)
-                                )
+                val stmt = sqlDb.compileStatement(
+                    "INSERT INTO series_streams (profileId, seriesId, name, cover, categoryId, plot, `cast`, director, genre, releaseDate, lastModified, rating, backdrop, youtubeTrailer, episodeRunTime, tmdbId, num, url, isAdult) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+                )
+                val stmtBatch = sqlDb.compileStatement(
+                    "INSERT INTO series_streams (profileId, seriesId, name, cover, categoryId, plot, `cast`, director, genre, releaseDate, lastModified, rating, backdrop, youtubeTrailer, episodeRunTime, tmdbId, num, url, isAdult) VALUES $SERIES_BATCH_PLACEHOLDERS"
+                )
+                val serIds = Array(INSERT_BATCH_SIZE) { "" }
+                val serNames = Array(INSERT_BATCH_SIZE) { "" }
+                val serCovers = Array(INSERT_BATCH_SIZE) { "" }
+                val serCatIds = Array(INSERT_BATCH_SIZE) { "" }
+                val serPlots = Array(INSERT_BATCH_SIZE) { "" }
+                val serCasts = Array(INSERT_BATCH_SIZE) { "" }
+                val serDirectors = Array(INSERT_BATCH_SIZE) { "" }
+                val serGenres = Array(INSERT_BATCH_SIZE) { "" }
+                val serReleases = Array(INSERT_BATCH_SIZE) { "" }
+                val serLastMod = Array(INSERT_BATCH_SIZE) { "" }
+                val serRatings = Array(INSERT_BATCH_SIZE) { "" }
+                val serBackdrops = Array(INSERT_BATCH_SIZE) { "" }
+                val serTrailers = Array(INSERT_BATCH_SIZE) { "" }
+                val serRuntimes = Array(INSERT_BATCH_SIZE) { "" }
+                val serTmdb = Array(INSERT_BATCH_SIZE) { "" }
+                val serNums = IntArray(INSERT_BATCH_SIZE)
+                val serAdult = BooleanArray(INSERT_BATCH_SIZE)
+                var batchIdx = 0
+                try {
+                    sqlDb.execSQL("PRAGMA cache_size = -16384")
+                    for (f in files) {
+                        XtreamJsonScanner.scanSeriesArray(f) { seriesId, name, cover, categoryId, plot, cast, director, genre, releaseDate, lastModified, rating, backdrop, youtubeTrailer, episodeRunTime, tmdbId, num, isAdult ->
+                            val b = batchIdx * SERIES_COLS
+                            val adultFlag = isAdult || isAdultName(name)
+                            stmtBatch.bindLong(b + 1, profileId)
+                            stmtBatch.bindString(b + 2, seriesId)
+                            stmtBatch.bindString(b + 3, name)
+                            stmtBatch.bindString(b + 4, cover)
+                            stmtBatch.bindString(b + 5, categoryId)
+                            stmtBatch.bindString(b + 6, plot)
+                            stmtBatch.bindString(b + 7, cast)
+                            stmtBatch.bindString(b + 8, director)
+                            stmtBatch.bindString(b + 9, genre)
+                            stmtBatch.bindString(b + 10, releaseDate)
+                            stmtBatch.bindString(b + 11, lastModified)
+                            stmtBatch.bindString(b + 12, rating)
+                            stmtBatch.bindString(b + 13, backdrop)
+                            stmtBatch.bindString(b + 14, youtubeTrailer)
+                            stmtBatch.bindString(b + 15, episodeRunTime)
+                            stmtBatch.bindString(b + 16, tmdbId)
+                            stmtBatch.bindLong(b + 17, num.toLong())
+                            stmtBatch.bindString(b + 18, "")
+                            stmtBatch.bindLong(b + 19, if (adultFlag) 1L else 0L)
+                            serIds[batchIdx] = seriesId
+                            serNames[batchIdx] = name
+                            serCovers[batchIdx] = cover
+                            serCatIds[batchIdx] = categoryId
+                            serPlots[batchIdx] = plot
+                            serCasts[batchIdx] = cast
+                            serDirectors[batchIdx] = director
+                            serGenres[batchIdx] = genre
+                            serReleases[batchIdx] = releaseDate
+                            serLastMod[batchIdx] = lastModified
+                            serRatings[batchIdx] = rating
+                            serBackdrops[batchIdx] = backdrop
+                            serTrailers[batchIdx] = youtubeTrailer
+                            serRuntimes[batchIdx] = episodeRunTime
+                            serTmdb[batchIdx] = tmdbId
+                            serNums[batchIdx] = num
+                            serAdult[batchIdx] = adultFlag
+                            batchIdx++
+                            inserted++
+                            if (batchIdx == INSERT_BATCH_SIZE) {
+                                stmtBatch.execute()
+                                batchIdx = 0
                             }
-                            db.seriesDao().insertStreams(entities)
-                            inserted += entities.size
-                            if (inserted % 2000 < XtreamClient.STREAM_BATCH_SIZE) {
+                            if ((inserted and 4095) == 0) {
                                 _syncState.value = SyncState.Running(
                                     "Series",
                                     current = inserted,
@@ -611,6 +784,36 @@ class ContentRepository(
                             }
                         }
                     }
+                    for (i in 0 until batchIdx) {
+                        stmt.bindLong(1, profileId)
+                        stmt.bindString(2, serIds[i])
+                        stmt.bindString(3, serNames[i])
+                        stmt.bindString(4, serCovers[i])
+                        stmt.bindString(5, serCatIds[i])
+                        stmt.bindString(6, serPlots[i])
+                        stmt.bindString(7, serCasts[i])
+                        stmt.bindString(8, serDirectors[i])
+                        stmt.bindString(9, serGenres[i])
+                        stmt.bindString(10, serReleases[i])
+                        stmt.bindString(11, serLastMod[i])
+                        stmt.bindString(12, serRatings[i])
+                        stmt.bindString(13, serBackdrops[i])
+                        stmt.bindString(14, serTrailers[i])
+                        stmt.bindString(15, serRuntimes[i])
+                        stmt.bindString(16, serTmdb[i])
+                        stmt.bindLong(17, serNums[i].toLong())
+                        stmt.bindString(18, "")
+                        stmt.bindLong(19, if (serAdult[i]) 1L else 0L)
+                        stmt.execute()
+                    }
+                    if (soleProfile) {
+                        sqlDb.execSQL("CREATE INDEX IF NOT EXISTS `index_series_streams_profileId_categoryId_seriesId` ON `series_streams` (`profileId`, `categoryId`, `seriesId`)")
+                        sqlDb.execSQL("CREATE INDEX IF NOT EXISTS `index_series_streams_profileId_name` ON `series_streams` (`profileId`, `name`)")
+                    }
+                } finally {
+                    stmtBatch.close()
+                    stmt.close()
+                    runCatching { sqlDb.execSQL("PRAGMA cache_size = -2000") }
                 }
             }
             return inserted
@@ -912,9 +1115,42 @@ class ContentRepository(
     companion object {
         const val DAY = 24 * 60 * 60 * 1000L
 
+        // 50 * 19 = 950 bind parameters, staying under SQLite's legacy 999 variable limit (API 21-29).
+        private const val INSERT_BATCH_SIZE = 50
+        private const val LIVE_COLS = 13
+        private const val MOVIE_COLS = 12
+        private const val SERIES_COLS = 19
+
+        private fun placeholders(cols: Int): String {
+            val row = "(" + (1..cols).joinToString(",") { "?" } + ")"
+            return (1..INSERT_BATCH_SIZE).joinToString(",") { row }
+        }
+
+        private val LIVE_BATCH_PLACEHOLDERS = placeholders(LIVE_COLS)
+        private val MOVIE_BATCH_PLACEHOLDERS = placeholders(MOVIE_COLS)
+        private val SERIES_BATCH_PLACEHOLDERS = placeholders(SERIES_COLS)
+
+        private fun hasOtherProfileRows(
+            sqlDb: androidx.sqlite.db.SupportSQLiteDatabase,
+            table: String,
+            profileId: Long
+        ): Boolean {
+            val hasOtherProfile = sqlDb.query("SELECT 1 FROM `profiles` WHERE id != ? LIMIT 1", arrayOf(profileId)).use {
+                it.moveToFirst()
+            }
+            if (!hasOtherProfile) return false
+            return sqlDb.query("SELECT 1 FROM `$table` WHERE profileId != ? LIMIT 1", arrayOf(profileId)).use {
+                it.moveToFirst()
+            }
+        }
+
+        private val ADULT_KEYWORDS = arrayOf("adult", "xxx", "18+", "porn", "erotic", "for adults", "+18", "x-rated", "sexy")
+
         fun isAdultName(name: String): Boolean {
-            val t = name.lowercase()
-            return listOf("adult", "xxx", "18+", "porn", "erotic", "for adults", "+18", "x-rated", "sexy").any { t.contains(it) }
+            for (kw in ADULT_KEYWORDS) {
+                if (name.indexOf(kw, ignoreCase = true) >= 0) return true
+            }
+            return false
         }
 
         suspend fun <T> chunked(items: List<T>, size: Int, block: suspend (List<T>) -> Unit) {
