@@ -34,6 +34,17 @@ class LabelAdapter(
 
     var selectedId: String? = null
     private var counts: Map<String, Int> = emptyMap()
+    private val stableIds = HashMap<String, Long>()
+    private var nextStableId = 1L
+
+    init {
+        setHasStableIds(true)
+    }
+
+    override fun getItemId(position: Int): Long {
+        val id = items.getOrNull(position)?.first ?: return RecyclerView.NO_ID
+        return stableIds.getOrPut(id) { nextStableId++ }
+    }
 
     class VH(val binding: ItemCategoryBinding) : RecyclerView.ViewHolder(binding.root)
 
@@ -43,6 +54,15 @@ class LabelAdapter(
     }
 
     override fun getItemCount(): Int = items.size
+
+    override fun onBindViewHolder(holder: VH, position: Int, payloads: MutableList<Any>) {
+        if (payloads.isNotEmpty() && payloads.all { it == PAYLOAD_SELECTED }) {
+            val id = items.getOrNull(position)?.first ?: return
+            holder.binding.categoryRoot.isSelected = id == selectedId
+            return
+        }
+        onBindViewHolder(holder, position)
+    }
 
     override fun onBindViewHolder(holder: VH, position: Int) {
         val (id, label) = items[position]
@@ -66,8 +86,17 @@ class LabelAdapter(
     }
 
     fun setSelected(id: String?) {
+        if (selectedId == id) return
+        val oldId = selectedId
         selectedId = id
-        notifyDataSetChanged()
+        val oldPos = if (oldId != null) items.indexOfFirst { it.first == oldId } else -1
+        val newPos = if (id != null) items.indexOfFirst { it.first == id } else -1
+        if (oldPos >= 0) notifyItemChanged(oldPos, PAYLOAD_SELECTED)
+        if (newPos >= 0 && newPos != oldPos) notifyItemChanged(newPos, PAYLOAD_SELECTED)
+    }
+
+    companion object {
+        private const val PAYLOAD_SELECTED = "selected"
     }
 }
 
@@ -618,6 +647,9 @@ class ChannelAdapter(
 
     fun findPositionById(streamId: String): Int =
         rows.indexOfFirst { it is LiveRow.Stream && it.entity.streamId == streamId }
+
+    fun findFirstStreamPosition(): Int =
+        rows.indexOfFirst { it is LiveRow.Stream }
 
     fun itemAt(position: Int): LiveStreamEntity? = (rows.getOrNull(position) as? LiveRow.Stream)?.entity
 

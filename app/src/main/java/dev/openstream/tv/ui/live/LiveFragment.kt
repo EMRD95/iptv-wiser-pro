@@ -129,9 +129,11 @@ class LiveFragment : Fragment() {
             selectedCategory = id
             categoryAdapter?.setSelected(id)
             if (!previewPanelEnabled) showChannelsOnPhone(id)
-            loadChannels(reset = true)
+            loadChannels(reset = true, scrollToTop = true, focusFirst = true)
         }
         b.categories.layoutManager = LinearLayoutManager(requireContext())
+        b.categories.itemAnimator = null
+        b.categories.preserveFocusAfterLayout = true
         b.categories.adapter = categoryAdapter
 
         b.btnBackCategories.setOnClickListener { showCategoriesOnPhone() }
@@ -439,7 +441,7 @@ class LiveFragment : Fragment() {
         categoryAdapter?.setSelected(selectedCategory)
     }
 
-    private fun loadChannels(reset: Boolean, scrollToTop: Boolean = true) {
+    private fun loadChannels(reset: Boolean, scrollToTop: Boolean = true, focusFirst: Boolean = false) {
         val cat = selectedCategory ?: return
         val query = filterText
         if (!reset && (loadingPage || !hasMorePages)) return
@@ -481,7 +483,17 @@ class LiveFragment : Fragment() {
                 loadedChannels.clear()
                 loadedChannels.addAll(streams)
                 channelAdapter?.submitRows(rows, nowNextMap(streams), showEpg, favorites)
-                if (scrollToTop) {
+                if (focusFirst) {
+                    b.channels.scrollToPosition(0)
+                    val firstPos = channelAdapter?.findFirstStreamPosition() ?: -1
+                    if (firstPos >= 0) {
+                        b.channels.post {
+                            if (_b != null && selectedCategory == cat && filterText == query) {
+                                focusChannelPosition(firstPos)
+                            }
+                        }
+                    }
+                } else if (scrollToTop) {
                     b.channels.scrollToPosition(0)
                 } else if (hadChannelFocus && restoreId.isNotBlank()) {
                     val pos = channelAdapter?.findPositionById(restoreId) ?: -1

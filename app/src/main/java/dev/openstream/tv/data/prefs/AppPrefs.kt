@@ -153,19 +153,21 @@ class AppPrefs(context: Context) {
     // ---- Category manager snapshots ---------------------------------------
 
     fun getCategoryDefaultOrder(profileId: Long, kind: String): List<String> {
-        val raw = sp.getString("cat_default_order_${profileId}_$kind", null) ?: return emptyList()
+        val raw = sp.getString("cat_provider_order_${profileId}_$kind", null) ?: return emptyList()
         return runCatching {
             val arr = org.json.JSONArray(raw)
             List(arr.length()) { arr.getString(it) }
         }.getOrDefault(emptyList())
     }
 
-    fun saveCategoryDefaultOrderIfAbsent(profileId: Long, kind: String, ids: List<String>) {
-        val key = "cat_default_order_${profileId}_$kind"
-        if (ids.isEmpty() || sp.contains(key)) return
+    fun saveCategoryDefaultOrder(profileId: Long, kind: String, ids: List<String>) {
+        if (ids.isEmpty()) return
         val arr = org.json.JSONArray()
         ids.forEach { arr.put(it) }
-        sp.edit().putString(key, arr.toString()).apply()
+        sp.edit()
+            .putString("cat_provider_order_${profileId}_$kind", arr.toString())
+            .remove("cat_default_order_${profileId}_$kind")
+            .apply()
     }
 
     fun getCategoryHiddenBackup(profileId: Long, kind: String): Set<String>? {

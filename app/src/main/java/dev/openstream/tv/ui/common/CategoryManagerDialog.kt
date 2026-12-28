@@ -27,7 +27,7 @@ object CategoryManagerDialog {
 
     private const val PAYLOAD_HIDE = "hide"
 
-    private data class CatItem(val id: String, val name: String, var hidden: Boolean, var position: Int)
+    private data class CatItem(val rowId: Long, val id: String, val name: String, var hidden: Boolean, var position: Int)
 
     fun show(activity: AppCompatActivity, db: AppDatabase, profileId: Long, initialKind: String = "live") {
         if (profileId == 0L) return
@@ -173,12 +173,11 @@ object CategoryManagerDialog {
             activity.lifecycleScope.launch {
                 val loaded = withContext(Dispatchers.IO) {
                     when (kind) {
-                        "live" -> db.liveDao().categories(profileId).map { CatItem(it.categoryId, it.name, it.hidden, it.position) }
-                        "movie" -> db.movieDao().categories(profileId).map { CatItem(it.categoryId, it.name, it.hidden, it.position) }
-                        else -> db.seriesDao().categories(profileId).map { CatItem(it.categoryId, it.name, it.hidden, it.position) }
+                        "live" -> db.liveDao().categories(profileId).map { CatItem(it.id, it.categoryId, it.name, it.hidden, it.position) }
+                        "movie" -> db.movieDao().categories(profileId).map { CatItem(it.id, it.categoryId, it.name, it.hidden, it.position) }
+                        else -> db.seriesDao().categories(profileId).map { CatItem(it.id, it.categoryId, it.name, it.hidden, it.position) }
                     }
                 }
-                prefs.saveCategoryDefaultOrderIfAbsent(profileId, kind, loaded.map { it.id })
                 items.clear()
                 items.addAll(loaded)
                 adapter.notifyDataSetChanged()
@@ -219,9 +218,10 @@ object CategoryManagerDialog {
                         val saved = prefs.getCategoryDefaultOrder(profileId, activeKind)
                         if (saved.isNotEmpty()) {
                             val rank = saved.withIndex().associate { (i, id) -> id to i }
-                            items.sortWith(compareBy({ rank[it.id] ?: Int.MAX_VALUE }, { it.id.toIntOrNull() ?: Int.MAX_VALUE }, { it.name.lowercase() }))
+                            items.sortWith(compareBy({ rank[it.id] ?: Int.MAX_VALUE }, { it.rowId }, { it.name.lowercase() }))
                         } else {
-                            items.sortWith(compareBy({ it.id.toIntOrNull() ?: Int.MAX_VALUE }, { it.id }))
+                            // Room auto-generated row IDs preserve exact insertion order from the last provider sync.
+                            items.sortWith(compareBy({ it.rowId }, { it.name.lowercase() }))
                         }
                     }
                 }
