@@ -58,6 +58,15 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // If re-launched from the TV/home launcher while PlayerActivity or DetailsActivity is already
+        // alive in this task, close this duplicate launcher instance so the user returns right where they were.
+        if (!isTaskRoot &&
+            intent.action == Intent.ACTION_MAIN &&
+            (intent.hasCategory(Intent.CATEGORY_LAUNCHER) || intent.hasCategory(Intent.CATEGORY_LEANBACK_LAUNCHER))
+        ) {
+            finish()
+            return
+        }
         if (prefs.activeProfileId == 0L) {
             startActivity(Intent(this, LoginActivity::class.java))
             finish()
