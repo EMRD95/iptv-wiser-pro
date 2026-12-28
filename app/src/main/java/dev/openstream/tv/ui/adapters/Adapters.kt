@@ -360,6 +360,23 @@ class ChannelAdapter(
             }
         }
     var selectedStreamId: String = ""
+    private val fallbackIds = HashMap<String, Long>()
+    private var nextFallbackId = -1L
+
+    init {
+        setHasStableIds(true)
+    }
+
+    override fun getItemId(position: Int): Long {
+        val row = rows.getOrNull(position) ?: return RecyclerView.NO_ID
+        return when (row) {
+            is LiveRow.Stream -> {
+                if (row.entity.id > 0L) row.entity.id
+                else fallbackIds.getOrPut("S:${row.entity.streamId}") { nextFallbackId-- }
+            }
+            is LiveRow.Header -> fallbackIds.getOrPut("H:${row.categoryId}") { nextFallbackId-- }
+        }
+    }
 
     class ListVH(val binding: ItemChannelBinding) : RecyclerView.ViewHolder(binding.root)
     class GridVH(val binding: ItemChannelGridBinding) : RecyclerView.ViewHolder(binding.root)
@@ -382,6 +399,45 @@ class ChannelAdapter(
     }
 
     override fun getItemCount(): Int = rows.size
+
+    override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int, payloads: MutableList<Any>) {
+        if (payloads.isNotEmpty() && payloads.all { it == PAYLOAD_META }) {
+            val row = rows.getOrNull(position) as? LiveRow.Stream ?: return
+            bindStreamMeta(holder, row.entity)
+            return
+        }
+        onBindViewHolder(holder, position)
+    }
+
+    private fun bindStreamMeta(holder: RecyclerView.ViewHolder, item: LiveStreamEntity) {
+        val isFav = favorites.contains(item.streamId)
+        val nn = nowNext[item.streamId]
+        val isSel = item.streamId == selectedStreamId
+        when (holder) {
+            is GridVH -> {
+                val b = holder.binding
+                b.favDot.visibility = if (isFav) View.VISIBLE else View.GONE
+                if (showEpg && nn != null && nn.now.isNotBlank()) {
+                    b.epg.visibility = View.VISIBLE
+                    b.epg.text = nn.now
+                } else {
+                    b.epg.visibility = View.GONE
+                }
+                b.channelRoot.isSelected = isSel
+            }
+            is ListVH -> {
+                val b = holder.binding
+                b.favDot.visibility = if (isFav) View.VISIBLE else View.GONE
+                if (showEpg && nn != null && (nn.now.isNotBlank() || nn.next.isNotBlank())) {
+                    b.epg.visibility = View.VISIBLE
+                    b.epg.text = listOf(nn.now, nn.next).filter { it.isNotBlank() }.joinToString("   ·   ")
+                } else {
+                    b.epg.visibility = View.GONE
+                }
+                b.channelRoot.isSelected = isSel
+            }
+        }
+    }
 
     override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
         when (val row = rows[position]) {
@@ -502,11 +558,35 @@ class ChannelAdapter(
         notifyItemRangeInserted(start, moreRows.size)
     }
 
+    fun updateSelected(streamId: String) {
+        if (selectedStreamId == streamId) return
+        val oldId = selectedStreamId
+        selectedStreamId = streamId
+        val oldPos = if (oldId.isNotEmpty()) findPositionById(oldId) else -1
+        val newPos = if (streamId.isNotEmpty()) findPositionById(streamId) else -1
+        if (oldPos >= 0) notifyItemChanged(oldPos, PAYLOAD_META)
+        if (newPos >= 0 && newPos != oldPos) notifyItemChanged(newPos, PAYLOAD_META)
+    }
+
     fun updateMeta(epg: Map<String, NowNext>, show: Boolean, favIds: Set<String>) {
+        val prevEpg = nowNext
+        val prevShow = showEpg
+        val prevFav = favorites
         nowNext = epg
         showEpg = show
         favorites = favIds
-        notifyDataSetChanged()
+        if (rows.isEmpty()) return
+        if (prevShow != show) {
+            notifyItemRangeChanged(0, rows.size, PAYLOAD_META)
+            return
+        }
+        for (i in rows.indices) {
+            val row = rows[i] as? LiveRow.Stream ?: continue
+            val sid = row.entity.streamId
+            if (prevFav.contains(sid) != favIds.contains(sid) || prevEpg[sid] != epg[sid]) {
+                notifyItemChanged(i, PAYLOAD_META)
+            }
+        }
     }
 
     fun findPositionById(streamId: String): Int =
@@ -518,6 +598,7 @@ class ChannelAdapter(
         private const val TYPE_LIST = 0
         private const val TYPE_GRID = 1
         private const val TYPE_HEADER = 2
+        private const val PAYLOAD_META = "meta"
     }
 }
 

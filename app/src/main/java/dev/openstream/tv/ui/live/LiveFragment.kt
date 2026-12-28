@@ -76,6 +76,7 @@ class LiveFragment : Fragment() {
     private var previewPlayer: ExoPlayer? = null
     private var previewJob: Job? = null
     private var previewStreamId: String = ""
+    private var focusedStreamId: String = ""
     private var previewPanelEnabled = false
 
     private val backCallback = object : OnBackPressedCallback(false) {
@@ -140,8 +141,7 @@ class LiveFragment : Fragment() {
                 if (previewPanelEnabled && stream.streamId != previewStreamId) {
                     previewChannel(stream)
                     updateEpgPanel(stream)
-                    channelAdapter?.selectedStreamId = stream.streamId
-                    channelAdapter?.notifyDataSetChanged()
+                    channelAdapter?.updateSelected(stream.streamId)
                 } else {
                     releasePreviewPlayer()
                     Nav.playLive(
@@ -154,11 +154,14 @@ class LiveFragment : Fragment() {
             },
             onLongClick = { stream -> toggleFavorite(stream) },
             onFocus = { stream ->
+                focusedStreamId = stream.streamId
                 previewChannel(stream)
                 updateEpgPanel(stream)
             }
         )
         applyChannelLayoutMode()
+        b.channels.itemAnimator = null
+        b.channels.preserveFocusAfterLayout = true
         b.channels.adapter = channelAdapter
         b.channels.addOnScrollListener(object : RecyclerView.OnScrollListener() {
             override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
@@ -263,6 +266,8 @@ class LiveFragment : Fragment() {
             return
         }
         b.previewPanel.visibility = View.VISIBLE
+        b.previewPlayer.isFocusable = false
+        b.previewPlayer.descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
         b.btnLiveEpg.setOnClickListener {
             val stream = loadedChannels.firstOrNull { it.streamId == previewStreamId }
             if (stream != null) {
@@ -288,13 +293,16 @@ class LiveFragment : Fragment() {
     private fun observeEverything() {
         viewLifecycleOwner.lifecycleScope.launch {
             db.liveDao().observeCategories(profileId).collect { list ->
+                val prevCatIds = categories.map { it.categoryId }
+                val prevSelected = selectedCategory
                 categories = list
                 categoryNames = list.associate { it.categoryId to it.name }
                 refreshCounts()
                 ensureDefaultCategory()
                 bindCategories()
-                if (previewPanelEnabled || showingChannelsOnPhone) {
-                    loadChannels(reset = true)
+                val catsChanged = list.map { it.categoryId } != prevCatIds || prevSelected != selectedCategory
+                if ((previewPanelEnabled || showingChannelsOnPhone) && (loadedChannels.isEmpty() || catsChanged)) {
+                    loadChannels(reset = true, scrollToTop = loadedChannels.isEmpty())
                 }
             }
         }
@@ -403,10 +411,13 @@ class LiveFragment : Fragment() {
         categoryAdapter?.setSelected(selectedCategory)
     }
 
-    private fun loadChannels(reset: Boolean) {
+    private fun loadChannels(reset: Boolean, scrollToTop: Boolean = true) {
         val cat = selectedCategory ?: return
         val query = filterText
         if (!reset && (loadingPage || !hasMorePages)) return
+
+        val hadChannelFocus = reset && !scrollToTop && b.channels.hasFocus()
+        val restoreId = focusedStreamId.ifBlank { previewStreamId }
 
         if (reset) {
             loadChannelsJob?.cancel()
@@ -442,7 +453,18 @@ class LiveFragment : Fragment() {
                 loadedChannels.clear()
                 loadedChannels.addAll(streams)
                 channelAdapter?.submitRows(rows, nowNextMap(streams), showEpg, favorites)
-                b.channels.scrollToPosition(0)
+                if (scrollToTop) {
+                    b.channels.scrollToPosition(0)
+                } else if (hadChannelFocus && restoreId.isNotBlank()) {
+                    val pos = channelAdapter?.findPositionById(restoreId) ?: -1
+                    if (pos >= 0) {
+                        b.channels.post {
+                            if (_b != null && !b.channels.hasFocus()) {
+                                b.channels.findViewHolderForAdapterPosition(pos)?.itemView?.requestFocus()
+                            }
+                        }
+                    }
+                }
                 if (previewPanelEnabled && streams.isNotEmpty() && loadedChannels.none { it.streamId == previewStreamId }) {
                     updateEpgPanel(streams.first())
                 }
