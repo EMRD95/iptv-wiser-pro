@@ -286,6 +286,20 @@ All apps below were pointed at the same local mock Xtream server over `adb rever
 *\*`Extreme InfiniTV`'s memory spiked at `t=2 s` (`170.2 MiB`) and dropped by `t=3 s` (`122.2 MiB`), so its UI likely finished earlier than `14.7 s`; no intermediate screenshot was captured before `t=15 s`.*
 *\*\*`OwnTV`'s Compose completion dialog hung `uiautomator dump`, so exact UI-ready timestamp was not captured; the server finished sending `71.6 MiB` at `5.97 s` and the screenshot confirmed all 300k items synced.*
 
+### Constrained low-RAM TV stress test (`1.5 GB` RAM, `2` CPU cores)
+
+Simulated a budget TV stick on the same Android 16 `x86_64` emulator booted with `-memory 1536 -cores 2 -no-snapshot-load` (`MemTotal: 1,503,188 kB`, `MemAvailable: 551,308 kB`, `2` cores), serving **300,000 items** (`59.5 MiB` JSON, blank icons) plus looping `720p30` H.264/AAC MPEG-TS live streams generated with `ffmpeg` (`ch1.ts`, `329 KB`). Scroll smoothness measured with `dumpsys gfxinfo` across 12 rapid vertical swipes on the `180,000`-movie catalog:
+
+| App | 300k import time | Peak `TOTAL PSS` (import) | Peak `Java Heap` (import) | 180k Movies scroll (`gfxinfo`) | Swap PSS (Movies) | Live `720p30` playback (`ch1`) |
+|---|---|---|---|---|---|---|
+| **IPTV Wiser Pro `v1.0.0`** | **`3.12 s`** (`re-sync` to `/xmltv.php`) | **`57.9 MiB`** (`59,301 KB`) | **`9.4 MiB`** (`9,644 KB`) | **`0.22%` jank** (`1 / 451`), **`16/16/16/16 ms`** | `0.3 MiB` (during playback) | Played (`96.0 MiB` PSS, `13.0 MiB` Java, `0.52 s` open) |
+| **OwnTV `v5.2.3`** | `7.11 s` (reclaimed by `t=10 s`) | `609.6 MiB` (**10.5×**) | `176.0 MiB` (**18.7×**) | `2.98%` jank (`9 / 302`), `16/16/16/19 ms` | `9.5 MiB` (`9,701 KB`) | Played (`95.0 MiB` PSS, `15.9 MiB` Java, `0.36 s` open) |
+| **IPTVnator TV shell `0.1.0`** | **`2.51 s`** (`first REQ` → last `DONE`) | `189.5 MiB` (**3.3×**) | `78.1 MiB` (**8.3×**) | `1.13%` jank (`5 / 441`), `16/16/16/16 ms` | `0.4 MiB` (`364 KB`) | Browser player error on raw TS served at `.m3u8` (`122.9 MiB` PSS) |
+| **Extreme InfiniTV `v1.9.0`** | **`0.21 s` HTTP** / `≤4 s` UI (`2/3` at `2 s`, done at `4 s`) | `151.3 MiB` (**2.6×**) | `48.4 MiB` (**5.1×**) | N/A (WebView compositor, `gfxinfo=0` frames) | `26.0 MiB` (`26,631 KB`) | Not triggered via tap automation |
+
+*Note: Channel zapping latency between streams was not cleanly captured across all apps, and this is still a constrained `x86_64` emulator rather than a physical ARM TV stick.*
+*Note on `IPTVnator TV shell`: the mock server returned raw MPEG-TS on `/live/bench/bench/1.m3u8` (which `libmpv` auto-detected and played cleanly), whereas `IPTVnator`'s browser player expects an HLS playlist on `.m3u8`.*
+
 ### 300,000-item Xtream sync & SQLite queries (JVM microbenchmark)
 
 Measured across 3 consecutive runs (median reported) with a synthetic Xtream panel of **300,000 items** (`50,000` live / `11.3 MB`, `180,000` movies / `42.3 MB`, `70,000` series / `18.0 MB` — **`71.6 MB` total JSON**) served over local HTTP into a disk-backed Room/SQLite database (`ContentRepository.sync()`, `JsonReader` streaming + 500-row chunked transactions). Environment: AMD Ryzen 7 5800X, Robolectric SDK 33 on JVM.
