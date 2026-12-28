@@ -122,4 +122,14 @@ class FormatTest {
         assertEquals("Hier", Format.dayLabel(today - Format.DAY, "Aujourd'hui", "Hier", "Demain"))
         assertEquals("Demain", Format.dayLabel(today + Format.DAY, "Aujourd'hui", "Hier", "Demain"))
     }
+
+    @Test
+    fun formatsNetworkRates() {
+        assertEquals("0 KB/s", Format.netRate(-100L))
+        assertEquals("0 KB/s", Format.netRate(0L))
+        assertEquals("1 KB/s", Format.netRate(1024L))
+        assertEquals("420 KB/s", Format.netRate(420L * 1024L))
+        assertEquals("1.0 MB/s", Format.netRate(1_048_576L))
+        assertEquals("2.5 MB/s", Format.netRate((2.5 * 1_048_576.0).toLong()))
+    }
 }

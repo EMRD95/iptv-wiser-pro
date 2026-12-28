@@ -94,4 +94,13 @@ object Format {
         if (!r.isFinite() || r <= 0.0 || r > 10.0) return ""
         return String.format(Locale.US, "%.1f", r)
     }
+
+    /** Format a network transfer rate in bytes/sec as compact KB/s or MB/s. */
+    fun netRate(bytesPerSec: Long): String {
+        val b = bytesPerSec.coerceAtLeast(0L)
+        return when {
+            b >= 1_048_576L -> String.format(Locale.US, "%.1f MB/s", b / 1_048_576.0)
+            else -> "${(b / 1024.0).let { kotlin.math.round(it).toLong() }} KB/s"
+        }
+    }
 }

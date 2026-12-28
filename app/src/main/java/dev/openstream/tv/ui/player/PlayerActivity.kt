@@ -225,6 +225,8 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
         }
     }
     private var positionJob: kotlinx.coroutines.Job? = null
+    private var netSpeedJob: kotlinx.coroutines.Job? = null
+    private var netSpeedSupported: Boolean = true
     private var playbackJob: kotlinx.coroutines.Job? = null
     private var epgJob: kotlinx.coroutines.Job? = null
 
@@ -497,6 +499,7 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
         videoAspect = 0f
         b.errorPanel.visibility = View.GONE
         b.loading.visibility = View.VISIBLE
+        updateStatusHud()
         val expectedStreamId = streamId
         playbackJob = lifecycleScope.launch {
             val url = buildUrl()
@@ -539,6 +542,8 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
             activeEngine.prepare(url, ua, headers, startAt, isLive, prefs.bufferMs)
             playWhenReady = true
             updatePlayIcon()
+            updateStatusHud()
+            startNetSpeedUpdates()
             if (!isLive) startPositionUpdates()
         }
     }
@@ -616,6 +621,7 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
             b.errorPanel.visibility = View.GONE
             errorShown = false
             updatePlayIcon()
+            updateStatusHud()
             finishChannelTransition()
             if (isLive) recordRecentLive()
             if (controlsVisible && (currentFocus == null || currentFocus === b.overlay)) {
@@ -630,6 +636,7 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
             updatePlayIcon()
             if (isPlaying) {
                 b.loading.visibility = View.GONE
+                updateStatusHud()
                 scheduleHide()
             } else {
                 saveProgress()
@@ -644,6 +651,7 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
             finishChannelTransition()
             b.loading.visibility = View.GONE
             b.errorPanel.visibility = View.VISIBLE
+            updateStatusHud()
             b.errorBody.text = getString(R.string.player_error_body) + "\n" + message
             setControlsVisible(true)
             handler.removeCallbacks(hideRunnable)
@@ -938,6 +946,67 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
             }
         }
         updateMpvSubtitleMargin(visible)
+        updateStatusHud()
+    }
+
+    private fun updateStatusHud() {
+        val showHud = !inPipMode
+        b.statusHud.visibility = if (showHud) View.VISIBLE else View.GONE
+        if (!showHud) return
+        val lp = b.statusHud.layoutParams as? FrameLayout.LayoutParams
+        if (lp != null) {
+            val topDp = if (controlsVisible) 70 else 18
+            val topPx = (topDp * resources.displayMetrics.density).toInt()
+            if (lp.topMargin != topPx) {
+                lp.topMargin = topPx
+                b.statusHud.layoutParams = lp
+            }
+        }
+        val showSpeed = netSpeedSupported && !errorShown && (b.loading.visibility == View.VISIBLE || controlsVisible)
+        b.netSpeedBadge.visibility = if (showSpeed && b.netSpeedBadge.text.isNotEmpty()) View.VISIBLE else View.GONE
+        b.muteBadge.visibility = if (muted) View.VISIBLE else View.GONE
+    }
+
+    private fun startNetSpeedUpdates() {
+        if (netSpeedJob?.isActive == true || inPipMode) return
+        val uid = android.os.Process.myUid()
+        var prevRx = android.net.TrafficStats.getUidRxBytes(uid)
+        var prevTx = android.net.TrafficStats.getUidTxBytes(uid)
+        if (prevRx < 0L || prevTx < 0L) {
+            netSpeedSupported = false
+            updateStatusHud()
+            return
+        }
+        netSpeedSupported = true
+        var prevAt = android.os.SystemClock.elapsedRealtime()
+        b.netSpeedBadge.text = "↓ 0 KB/s  ↑ 0 KB/s"
+        updateStatusHud()
+        netSpeedJob = lifecycleScope.launch {
+            while (isActive) {
+                delay(1000)
+                val now = android.os.SystemClock.elapsedRealtime()
+                val rx = android.net.TrafficStats.getUidRxBytes(uid)
+                val tx = android.net.TrafficStats.getUidTxBytes(uid)
+                if (rx < 0L || tx < 0L) {
+                    netSpeedSupported = false
+                    updateStatusHud()
+                    break
+                }
+                val dt = (now - prevAt).coerceAtLeast(1L)
+                val rxRate = ((rx - prevRx).coerceAtLeast(0L) * 1000L) / dt
+                val txRate = ((tx - prevTx).coerceAtLeast(0L) * 1000L) / dt
+                prevRx = rx
+                prevTx = tx
+                prevAt = now
+                b.netSpeedBadge.text = "↓ ${Format.netRate(rxRate)}  ↑ ${Format.netRate(txRate)}"
+                updateStatusHud()
+            }
+        }
+    }
+
+    private fun stopNetSpeedUpdates() {
+        netSpeedJob?.cancel()
+        netSpeedJob = null
     }
 
     private fun updateMpvSubtitleMargin(controlsShown: Boolean) {
@@ -957,10 +1026,18 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
         }
     }
 
+    private fun setMuted(value: Boolean, showToast: Boolean = true) {
+        if (muted == value) return
+        muted = value
+        engine?.setMuted(value)
+        updateStatusHud()
+        if (showToast) {
+            ToastHelper.show(this, getString(if (value) R.string.player_muted else R.string.player_unmuted))
+        }
+    }
+
     private fun toggleMute() {
-        muted = !muted
-        engine?.setMuted(muted)
-        ToastHelper.show(this, getString(if (muted) R.string.player_muted else R.string.player_unmuted))
+        setMuted(!muted, showToast = true)
     }
 
     private fun togglePlayPause() {
@@ -1714,6 +1791,12 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val keyCode = event.keyCode
+        // Unmute automatically when the user adjusts volume with the remote (+/-), then let Android apply the change.
+        if (event.action == KeyEvent.ACTION_DOWN && muted &&
+            (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)
+        ) {
+            setMuted(false, showToast = true)
+        }
         // Let the open channel drawer or error panel handle remote D-pad natively.
         if (b.channelPanel.visibility == View.VISIBLE || errorShown) {
             return super.dispatchKeyEvent(event)
@@ -2102,10 +2185,13 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
             b.lockedOverlay.visibility = View.GONE
             b.loading.visibility = View.GONE
             b.mpvSubtitleView.visibility = View.GONE
+            b.statusHud.visibility = View.GONE
+            stopNetSpeedUpdates()
             handler.removeCallbacks(hideRunnable)
         } else {
             b.overlay.visibility = View.VISIBLE
             setControlsVisible(true)
+            startNetSpeedUpdates()
         }
         applyAspect()
     }
@@ -2138,6 +2224,7 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
         handler.removeCallbacks(centerLongPressRunnable)
         centerLongPressFired = false
         pendingShowControlsOnCenterUp = false
+        stopNetSpeedUpdates()
     }
 
     override fun onStop() {
@@ -2154,6 +2241,8 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
             // Resume playback after returning from background.
             engine?.play()
         }
+        startNetSpeedUpdates()
+        updateStatusHud()
         scheduleHide()
     }
 
@@ -2162,6 +2251,7 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
         handler.removeCallbacks(centerLongPressRunnable)
         transitionFallbackRunnable?.let { handler.removeCallbacks(it) }
         playbackJob?.cancel()
+        stopNetSpeedUpdates()
         zapJob?.cancel()
         peekJob?.cancel()
         epgJob?.cancel()
