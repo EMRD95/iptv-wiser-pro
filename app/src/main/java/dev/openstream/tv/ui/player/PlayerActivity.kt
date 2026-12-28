@@ -86,6 +86,8 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
         private const val PIP_CMD_PLAY_PAUSE = 1
         private const val PIP_CMD_NEXT = 2
         private const val CENTER_MUTE_HOLD_MS = 2_500L
+        private const val ACTION_VOLUME_CHANGED = "android.media.VOLUME_CHANGED_ACTION"
+        private const val EXTRA_VOLUME_STREAM_TYPE = "android.media.EXTRA_VOLUME_STREAM_TYPE"
 
         fun intent(
             ctx: Context,
@@ -170,7 +172,13 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
     private var prevPeek: Pair<LiveStreamEntity, Int>? = null
     private var activePeekDir: Int = 0
     private var pipReceiverRegistered = false
+    private var volumeObserversRegistered = false
     private var inPipMode = false
+    private var mutedAtMs = 0L
+    private var mutedStreamVolume = -1
+    private val audioManager by lazy {
+        getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
+    }
 
     private val pipReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -178,6 +186,30 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
             when (intent.getIntExtra(EXTRA_PIP_CMD, 0)) {
                 PIP_CMD_PLAY_PAUSE -> togglePlayPause()
                 PIP_CMD_NEXT -> if (isLive) playSibling(1)
+            }
+        }
+    }
+
+    // Android TV remotes (especially HDMI-CEC / Bluetooth soundbars) often intercept Volume +/-
+    // in SystemUI before dispatchKeyEvent(), so observe both system volume broadcast and Settings.
+    private val volumeReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != ACTION_VOLUME_CHANGED) return
+            val streamType = intent.getIntExtra(EXTRA_VOLUME_STREAM_TYPE, -1)
+            if (streamType != android.media.AudioManager.STREAM_MUSIC) return
+            if (muted && android.os.SystemClock.elapsedRealtime() - mutedAtMs > 250L) {
+                setMuted(false, showToast = true)
+            }
+        }
+    }
+
+    private val volumeObserver = object : android.database.ContentObserver(Handler(Looper.getMainLooper())) {
+        override fun onChange(selfChange: Boolean) {
+            if (!muted || mutedStreamVolume < 0) return
+            if (android.os.SystemClock.elapsedRealtime() - mutedAtMs <= 250L) return
+            val cur = runCatching { audioManager.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) }.getOrDefault(mutedStreamVolume)
+            if (cur != mutedStreamVolume) {
+                setMuted(false, showToast = true)
             }
         }
     }
@@ -1026,9 +1058,44 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
         }
     }
 
+    private fun registerVolumeObservers() {
+        if (volumeObserversRegistered) return
+        volumeObserversRegistered = true
+        runCatching {
+            ContextCompat.registerReceiver(
+                this,
+                volumeReceiver,
+                IntentFilter(ACTION_VOLUME_CHANGED),
+                ContextCompat.RECEIVER_EXPORTED
+            )
+        }
+        runCatching {
+            contentResolver.registerContentObserver(
+                android.provider.Settings.System.CONTENT_URI,
+                true,
+                volumeObserver
+            )
+        }
+    }
+
+    private fun unregisterVolumeObservers() {
+        if (!volumeObserversRegistered) return
+        volumeObserversRegistered = false
+        runCatching { unregisterReceiver(volumeReceiver) }
+        runCatching { contentResolver.unregisterContentObserver(volumeObserver) }
+    }
+
     private fun setMuted(value: Boolean, showToast: Boolean = true) {
         if (muted == value) return
         muted = value
+        if (value) {
+            mutedAtMs = android.os.SystemClock.elapsedRealtime()
+            mutedStreamVolume = runCatching {
+                audioManager.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)
+            }.getOrDefault(-1)
+        } else {
+            mutedStreamVolume = -1
+        }
         engine?.setMuted(value)
         updateStatusHud()
         if (showToast) {
@@ -2225,6 +2292,7 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
         centerLongPressFired = false
         pendingShowControlsOnCenterUp = false
         stopNetSpeedUpdates()
+        unregisterVolumeObservers()
     }
 
     override fun onStop() {
@@ -2242,6 +2310,7 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
             engine?.play()
         }
         startNetSpeedUpdates()
+        registerVolumeObservers()
         updateStatusHud()
         scheduleHide()
     }
@@ -2252,6 +2321,7 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
         transitionFallbackRunnable?.let { handler.removeCallbacks(it) }
         playbackJob?.cancel()
         stopNetSpeedUpdates()
+        unregisterVolumeObservers()
         zapJob?.cancel()
         peekJob?.cancel()
         epgJob?.cancel()
