@@ -248,6 +248,43 @@ Artifacts: `app-armeabi-v7a-release.apk`, `app-arm64-v8a-release.apk`,
   Live grouped channel list + categories + phone flow, huge 2,500-movie list, left rail,
   movie/series details, TMDB enrichment, TV Guide programmes, Android 15/16 system bar insets.
 
+## Benchmarks
+
+All numbers below are measured directly on this codebase (no estimated or third-party figures — other IPTV apps were not benchmarked here, so no head-to-head claim is made).
+
+### 300,000-item Xtream sync & SQLite queries
+
+Measured across 3 consecutive runs (median reported) with a synthetic Xtream panel of **300,000 items** (`50,000` live / `11.3 MB`, `180,000` movies / `42.3 MB`, `70,000` series / `18.0 MB` — **`71.6 MB` total JSON**) served over local HTTP into a disk-backed Room/SQLite database (`ContentRepository.sync()`, `JsonReader` streaming + 500-row chunked transactions). Environment: AMD Ryzen 7 5800X, Robolectric SDK 33 on JVM.
+
+| Metric | Streaming `JsonReader` + Room (300k items) | Naive `String` + `JSONArray` (180k movies only, no DB) |
+|---|---|---|
+| Total payload parsed | `71.6 MB` (300,000 items) | `42.3 MB` (180,000 items) |
+| Wall-clock time | **`2.28 s`** (`2,281 / 2,274 / 2,347 ms`, ~`131,500 items/s`) | `350 ms` (parse only, zero DB writes) |
+| Peak JVM heap delta | **`+51 MB`** (`+49 / +52 / +51 MB`) | **`+319 MB`** (`+331 / +319 / +317 MB` — **6.3× higher**) |
+| Final SQLite DB on disk | `51.6 MB` | — |
+
+SQLite query latency on that 300,000-item disk-backed DB (median of 3 runs):
+* `count()` across 50k live + 180k movies: **`10.4 ms`** (`10.38 / 10.26 / 10.53 ms`)
+* Category query (`1,500` movie rows): **`41.1 ms`** (`41.11 / 43.02 / 40.26 ms`)
+* Substring search across `180,000` movies (`111` hits): **`61.8 ms`** (`61.99 / 61.80 / 59.93 ms`)
+
+### Android TV emulator runtime (`app-x86_64-release.apk`)
+
+Measured on Android 16 `x86_64` TV emulator (`host` Vulkan GPU, `dev.iptvwiser.pro` release build):
+* Cold start (`am start -W`, 5 runs after `am force-stop`): **`361 ms`** median (`400, 361, 191, 392, 235 ms`)
+* Memory right after launch (`dumpsys meminfo`): **`65.1 MB` Total PSS** (`7.2 MB` Java Heap, `41.9 MB` Native Heap, `5.6 MB` Code, `0 KB` Swap)
+
+### Release APK sizes & overhead
+
+| APK | Size |
+|---|---|
+| `app-armeabi-v7a-release.apk` | `24.6 MiB` (`25.8 MB`) |
+| `app-arm64-v8a-release.apk` | `26.3 MiB` (`27.6 MB`) |
+| `app-x86_64-release.apk` | `31.1 MiB` (`32.6 MB`) |
+| `app-universal-release.apk` | `73.1 MiB` (`76.6 MB`) |
+
+*Caveats: Desktop JVM/Robolectric and x86_64 emulator numbers show parser efficiency, heap scaling, and baseline footprint, not real-world low-end ARM TV stick latency or provider/network speed.*
+
 ## API compatibility
 
 IPTV Wiser Pro speaks the standard Xtream Codes protocol:
