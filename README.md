@@ -250,9 +250,29 @@ Artifacts: `app-armeabi-v7a-release.apk`, `app-arm64-v8a-release.apk`,
 
 ## Benchmarks
 
-All numbers below are measured directly on this codebase (no estimated or third-party figures — other IPTV apps were not benchmarked here, so no head-to-head claim is made).
+All numbers below were measured directly on this machine (nothing estimated).
 
-### 300,000-item Xtream sync & SQLite queries
+### Android TV cold start & idle memory comparison
+
+Measured in the same emulator session on Android 16 `x86_64` TV emulator (`host` Vulkan GPU, 1 warmup launch + 5 cold starts via `am start -W` after `am force-stop`, `dumpsys meminfo` 4 s after launch) using official GitHub Release APKs:
+
+| App | Version | Architecture / Stack | APK size | Cold start median (5 runs) | Total PSS (4 s) | Code PSS |
+|---|---|---|---|---|---|---|
+| **IPTV Wiser Pro** | `v1.0.0` | Native Kotlin + XML Views (`x86_64`)\* | `31.1 MiB` (`arm64`: `26.3 MiB`) | **`220 ms`** (`259 / 239 / 220 / 175 / 155`) | **`66.9 MiB`** (`68,544 KB`) | **`5.6 MiB`** |
+| **OwnTV** | `v5.2.3` | Native Kotlin + Compose TV (`x86_64`) | `43.2 MiB` (universal `59.9 MiB`) | `302 ms` (`286 / 302 / 319 / 289 / 307`) | **`44.3 MiB`** (`45,392 KB`) | `6.6 MiB` |
+| **Extreme InfiniTV** | `v1.9.0` | Tauri / WebView (multi-ABI, native `x86_64`) | `44.4 MiB` | **`141 ms`** (`175 / 135 / 141 / 142 / 138`) | `111.0 MiB` (`113,703 KB`) | `38.4 MiB` |
+| **IPTVnator TV shell** | `0.1.0` (`v0.26.0`) | TV shell wrapper (multi-ABI, native `x86_64`) | `26.8 MiB` | `264 ms` (`291 / 264 / 261 / 254 / 276`) | `98.3 MiB` (`100,617 KB`) | `29.9 MiB` |
+| **Megacubo** | `v17.8.3` | JS / WebView + helper (`arm64`, translated) | `75.8 MiB` | `372 ms` (`348 / 367 / 374 / 386 / 372`) | `254.7 MiB` (`260,864 KB`, 2 PIDs) | `60.3 MiB` |
+| **Smarters Pro** | `2.1.5` | Local split APK (`armeabi-v7a` only) | `47 MB` bundle (`85.5 MiB` unpacked) | N/A (`INSTALL_FAILED_NO_MATCHING_ABIS`) | N/A | N/A |
+
+*\*Methodological notes:*
+* `IPTV Wiser Pro` launched with an **existing cached test playlist** already loaded on the emulator (accounting for its `43.6 MiB` native heap vs `13.3 MiB` on freshly opened `OwnTV`), while the other 4 apps launched fresh with no playlist configured.
+* `Megacubo` only ships `armeabi-v7a` / `arm64-v8a` native libraries, so it ran through Android 16's ARM translation layer on `x86_64` (its two running PIDs explain the combined `254.7 MiB` PSS).
+* `Extreme InfiniTV`'s `141 ms` measures native shell Activity launch (`am start -W`); its WebView runtime brings total PSS to `111.0 MiB` (`38.4 MiB` Code PSS).
+* `Smarters Pro 2.1.5` (`armeabi-v7a` split only) could not install on this `x86_64` Android 16 emulator.
+* Real-world playback, zapping speed, and playlist import were **not** benchmarked head-to-head across competitors here; see below for `IPTV Wiser Pro`'s 300k-item sync benchmark.
+
+### 300,000-item Xtream sync & SQLite queries (IPTV Wiser Pro)
 
 Measured across 3 consecutive runs (median reported) with a synthetic Xtream panel of **300,000 items** (`50,000` live / `11.3 MB`, `180,000` movies / `42.3 MB`, `70,000` series / `18.0 MB` — **`71.6 MB` total JSON**) served over local HTTP into a disk-backed Room/SQLite database (`ContentRepository.sync()`, `JsonReader` streaming + 500-row chunked transactions). Environment: AMD Ryzen 7 5800X, Robolectric SDK 33 on JVM.
 
@@ -268,13 +288,7 @@ SQLite query latency on that 300,000-item disk-backed DB (median of 3 runs):
 * Category query (`1,500` movie rows): **`41.1 ms`** (`41.11 / 43.02 / 40.26 ms`)
 * Substring search across `180,000` movies (`111` hits): **`61.8 ms`** (`61.99 / 61.80 / 59.93 ms`)
 
-### Android TV emulator runtime (`app-x86_64-release.apk`)
-
-Measured on Android 16 `x86_64` TV emulator (`host` Vulkan GPU, `dev.iptvwiser.pro` release build):
-* Cold start (`am start -W`, 5 runs after `am force-stop`): **`361 ms`** median (`400, 361, 191, 392, 235 ms`)
-* Memory right after launch (`dumpsys meminfo`): **`65.1 MB` Total PSS** (`7.2 MB` Java Heap, `41.9 MB` Native Heap, `5.6 MB` Code, `0 KB` Swap)
-
-### Release APK sizes & overhead
+### Release APK sizes (`IPTV Wiser Pro`)
 
 | APK | Size |
 |---|---|
@@ -283,7 +297,7 @@ Measured on Android 16 `x86_64` TV emulator (`host` Vulkan GPU, `dev.iptvwiser.p
 | `app-x86_64-release.apk` | `31.1 MiB` (`32.6 MB`) |
 | `app-universal-release.apk` | `73.1 MiB` (`76.6 MB`) |
 
-*Caveats: Desktop JVM/Robolectric and x86_64 emulator numbers show parser efficiency, heap scaling, and baseline footprint, not real-world low-end ARM TV stick latency or provider/network speed.*
+*Caveats: Desktop JVM/Robolectric and x86_64 emulator numbers show baseline startup, memory footprint, and parser efficiency, not low-end ARM TV stick latency or provider/network speed.*
 
 ## API compatibility
 
