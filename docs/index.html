@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IPTV Wiser Pro</title>
+<style>
+body {
+  background-color: #c0c0c0;
+  color: #000000;
+  font-family: Verdana, Arial, Helvetica, sans-serif;
+  font-size: 14px;
+  line-height: 1.5;
+  margin: 16px;
+}
+.page {
+  max-width: 780px;
+  margin: 0 auto;
+  background-color: #ffffff;
+  border: 2px outset #ffffff;
+  padding: 0;
+}
+.banner {
+  background-color: #000080;
+  color: #ffffff;
+  padding: 14px 18px;
+  border-bottom: 3px solid #615dfc;
+}
+.banner h1 {
+  margin: 0;
+  font-family: "Courier New", Courier, monospace;
+  font-size: 26px;
+  letter-spacing: 1px;
+}
+.banner p {
+  margin: 4px 0 0 0;
+  font-size: 12px;
+  color: #d8d8ff;
+}
+.nav {
+  background-color: #e4e4e4;
+  border-bottom: 1px solid #808080;
+  padding: 6px 18px;
+  font-size: 12px;
+}
+.nav a {
+  margin-right: 12px;
+}
+.content {
+  padding: 16px 20px 20px 20px;
+}
+h2 {
+  font-family: "Courier New", Courier, monospace;
+  font-size: 17px;
+  color: #000080;
+  border-bottom: 1px solid #808080;
+  padding-bottom: 3px;
+  margin-top: 22px;
+  margin-bottom: 10px;
+}
+a {
+  color: #0000ee;
+}
+a:visited {
+  color: #551a8b;
+}
+table.retro {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 10px 0;
+  font-size: 13px;
+}
+table.retro th {
+  background-color: #000080;
+  color: #ffffff;
+  text-align: left;
+  padding: 6px 8px;
+  border: 1px solid #404040;
+}
+table.retro td {
+  padding: 6px 8px;
+  border: 1px solid #808080;
+  vertical-align: top;
+}
+table.shots {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 10px 0;
+}
+table.shots td {
+  width: 50%;
+  padding: 6px;
+  border: 1px solid #808080;
+  background-color: #f4f4f4;
+  text-align: center;
+  vertical-align: top;
+  font-size: 12px;
+}
+table.shots img {
+  width: 100%;
+  height: auto;
+  display: block;
+  border: 1px solid #000000;
+  margin-bottom: 4px;
+}
+.note {
+  background-color: #ffffd0;
+  border: 1px solid #808000;
+  padding: 8px 12px;
+  font-size: 12px;
+  margin: 12px 0;
+}
+.footer {
+  background-color: #e4e4e4;
+  border-top: 1px solid #808080;
+  padding: 10px 18px;
+  font-size: 11px;
+  color: #333333;
+  text-align: center;
+}
+.badge {
+  display: inline-block;
+  border: 1px solid #000000;
+  background-color: #000080;
+  color: #ffffff;
+  font-family: "Courier New", Courier, monospace;
+  font-size: 11px;
+  padding: 2px 6px;
+  margin: 2px 4px 2px 0;
+}
+@media (max-width: 600px) {
+  body {
+    margin: 6px;
+  }
+  .content {
+    padding: 12px;
+  }
+  table.shots td {
+    display: block;
+    width: auto;
+  }
+}
+</style>
+</head>
+<body>
+<div class="page">
+
+  <div class="banner">
+    <h1>IPTV Wiser Pro</h1>
+    <p>Free and open source IPTV player for Android TV, phones, and tablets</p>
+  </div>
+
+  <div class="nav">
+    <a href="#story">Why I made it</a>
+    <a href="#features">What it does</a>
+    <a href="#screenshots">Screenshots</a>
+    <a href="#download">Download</a>
+    <a href="https://github.com/EMRD95/iptv-wiser-pro">Source code</a>
+  </div>
+
+  <div class="content">
+
+    <p>
+      <span class="badge">GPL 3.0</span>
+      <span class="badge">NO ADS</span>
+      <span class="badge">NO TRACKING</span>
+      <span class="badge">ANDROID TV + MOBILE</span>
+      <span class="badge">18 LANGUAGES</span>
+    </p>
+
+    <h2 id="story">Why I made it</h2>
+    <p>
+      I got tired of paying shady resellers for buggy IPTV APKs that crash, drop audio, hide basic options behind paywalls, or shove ads in your face on your own TV. Most free clones either looked awful with a remote or fell apart the moment you loaded a real playlist.
+    </p>
+    <p>
+      So I built my own app. It keeps the familiar IPTV Smarters Pro layout that people already know, strips out the junk, and focuses on being simple, fast, and properly optimized. It is free, open source, and does not phone home.
+    </p>
+
+    <h2 id="features">What it does</h2>
+    <ul>
+      <li>Plays Xtream Codes, M3U URLs, and local M3U files with multiple profiles kept on your device</li>
+      <li>Uses a self built libmpv player on Android 8 and newer, with automatic ExoPlayer fallback on older devices</li>
+      <li>Handles huge playlists with 300k items or more without running out of memory, thanks to streaming imports and chunked SQLite writes</li>
+      <li>Comes with a full XMLTV TV guide, reminders, catch up, random channel surfing, and a quick filter to hide live channels without guide data</li>
+      <li>Lets you send your login from a phone or PC over local Wi Fi using a QR code or a 4 digit port with a 6 digit PIN</li>
+      <li>Works cleanly with a TV remote, including progressive fast forward and rewind, subtitle size and delay controls, and a smooth fade on back press</li>
+      <li>Includes Picture in Picture and vertical swipe zapping on phones, plus a built in speed test and local JSON backup without your passwords</li>
+      <li>Ships fully translated in 18 languages, including English, French, Spanish, German, Arabic, and Farsi</li>
+    </ul>
+
+    <div class="note">
+      <b>Important note.</b> This app does not include, host, or sell any TV channels, movies, series, or playlists. You bring your own legal subscription or playlist. This is an independent project and is not affiliated with IPTV Smarters Pro or WHMCS Smarters.
+    </div>
+
+    <h2 id="screenshots">Screenshots</h2>
+    <table class="shots">
+      <tr>
+        <td>
+          <img src="./screenshots/home_tv.jpg" alt="Home screen on Android TV">
+          Home screen
+        </td>
+        <td>
+          <img src="./screenshots/live_tv.jpg" alt="Live TV view on Android TV">
+          Live TV
+        </td>
+      </tr>
+      <tr>
+        <td>
+          <img src="./screenshots/movies_tv.jpg" alt="Movies view on Android TV">
+          Movies
+        </td>
+        <td>
+          <img src="./screenshots/login_tv.jpg" alt="Login screen with QR code and PIN transfer">
+          Login and LAN transfer
+        </td>
+      </tr>
+    </table>
+    <p style="font-size: 11px; color: #444444; margin-top: 2px;">
+      Screenshots are generated by a script using fictional sample data and original artwork. No real movies or channels are bundled with the app.
+    </p>
+
+    <h2 id="download">Download v1.0.0</h2>
+    <p>
+      Pick the build that matches your device. Most Android TV boxes and modern phones need ARM64.
+    </p>
+    <table class="retro">
+      <tr>
+        <th>File</th>
+        <th>Size</th>
+        <th>Best for</th>
+      </tr>
+      <tr>
+        <td><a href="https://github.com/EMRD95/iptv-wiser-pro/releases/download/v1.0.0/app-arm64-v8a-release.apk">app-arm64-v8a-release.apk</a></td>
+        <td>26.2 MiB</td>
+        <td>Modern Android phones, tablets, and 64 bit TV boxes</td>
+      </tr>
+      <tr>
+        <td><a href="https://github.com/EMRD95/iptv-wiser-pro/releases/download/v1.0.0/app-armeabi-v7a-release.apk">app-armeabi-v7a-release.apk</a></td>
+        <td>24.5 MiB</td>
+        <td>Older 32 bit ARM TV sticks and devices</td>
+      </tr>
+      <tr>
+        <td><a href="https://github.com/EMRD95/iptv-wiser-pro/releases/download/v1.0.0/app-x86_64-release.apk">app-x86_64-release.apk</a></td>
+        <td>31.0 MiB</td>
+        <td>x86_64 emulators and devices</td>
+      </tr>
+      <tr>
+        <td><a href="https://github.com/EMRD95/iptv-wiser-pro/releases/download/v1.0.0/app-universal-release.apk">app-universal-release.apk</a></td>
+        <td>73.0 MiB</td>
+        <td>All CPU types inside one single APK</td>
+      </tr>
+    </table>
+    <p>
+      You can check file hashes with <a href="https://github.com/EMRD95/iptv-wiser-pro/releases/download/v1.0.0/SHA256SUMS.txt">SHA256SUMS.txt</a> or browse <a href="https://github.com/EMRD95/iptv-wiser-pro/releases/tag/v1.0.0">all v1.0.0 release notes on GitHub</a>.
+    </p>
+
+    <h2>Source and companion player</h2>
+    <p>
+      Main app source lives on <a href="https://github.com/EMRD95/iptv-wiser-pro">GitHub under iptv-wiser-pro</a>. The self built libmpv library is published separately under <a href="https://github.com/EMRD95/iptv-wiser-mpv">iptv-wiser-mpv</a> so anyone can inspect or rebuild it.
+    </p>
+
+  </div>
+
+  <div class="footer">
+    Made by EMRD95. No cookies, no JavaScript, no analytics. Best viewed in any browser from 1998 to today.
+  </div>
+
+</div>
+</body>
+</html>
