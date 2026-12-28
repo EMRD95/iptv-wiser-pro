@@ -7,6 +7,7 @@ import androidx.core.os.LocaleListCompat
 import androidx.room.Room
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import androidx.work.Configuration
 import dev.openstream.tv.data.db.AppDatabase
 import dev.openstream.tv.data.prefs.AppPrefs
 import dev.openstream.tv.data.repo.ContentRepository
@@ -16,6 +17,7 @@ import dev.openstream.tv.work.BackgroundRefresh
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 class AppContainer(context: Context) {
@@ -24,7 +26,7 @@ class AppContainer(context: Context) {
         .addMigrations(MIGRATION_1_2)
         .build()
     val repo = ContentRepository(context.applicationContext, db, prefs)
-    val tmdb = TmdbRepository(context.applicationContext, db, prefs)
+    val tmdb: TmdbRepository by lazy { TmdbRepository(context.applicationContext, db, prefs) }
 
     private companion object {
         /** v2 adds the TMDB response cache. */
@@ -40,21 +42,26 @@ class AppContainer(context: Context) {
     }
 }
 
-class OpenStreamApp : Application() {
+class OpenStreamApp : Application(), Configuration.Provider {
     lateinit var container: AppContainer
         private set
+
+    override val workManagerConfiguration: Configuration
+        get() = Configuration.Builder().build()
 
     override fun onCreate() {
         super.onCreate()
         container = AppContainer(this)
         applyAppLanguage()
-        NotificationHelper.ensureChannel(this)
-        try {
-            BackgroundRefresh.schedule(this)
-        } catch (e: Exception) {
-            // WorkManager may not be initialised in restricted environments.
-        }
+        // Defer non-critical startup IPC and WorkManager DB initialization off the launch window.
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            delay(1500)
+            NotificationHelper.ensureChannel(this@OpenStreamApp)
+            try {
+                BackgroundRefresh.schedule(this@OpenStreamApp)
+            } catch (_: Exception) {
+                // WorkManager may not be initialised in restricted environments.
+            }
             dev.openstream.tv.notifications.ReminderScheduler.rescheduleAll(this@OpenStreamApp)
         }
     }
