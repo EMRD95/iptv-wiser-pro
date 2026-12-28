@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Exact Smarters Pro 2.1.5 Default Dark Palette -->
+    <color name="bg">#11182C</color>
+    <color name="bgElevated">#17203B</color>
+    <color name="surface">#17203B</color>
+    <color name="surfaceVariant">#1A2134</color>
+    <color name="surfaceCard">#222553</color>
+    <color name="surfaceSidebar">#2E3371</color>
+    <color name="surface50">#8017203B</color>
+    <color name="surface70">#B317203B</color>
+    <color name="surface88">#E117203B</color>
+
+    <color name="primary">#615DFC</color>
+    <color name="primaryLight">#8382FF</color>
+    <color name="primaryDim">#5754D1</color>
+    <color name="primaryDeep">#2B2F64</color>
+    <color name="primaryFixedDim">#C2C1FF</color>
+    <color name="onPrimary">#FFFFFF</color>
+
+    <color name="outlineVariant">#6075B2</color>
+    <color name="divider">#40507A</color>
+    <color name="accent">#FF3B5C</color>
+    <color name="favRed">#FF0000</color>
+    <color name="releaseGreen">#60E7BB</color>
+    <color name="releaseGreenBg">#274542</color>
+    <color name="statusGreen">#03E334</color>
+    <color name="starYellow">#FFD54F</color>
+
+    <color name="textPrimary">#FFFFFF</color>
+    <color name="textSecondary">#C8C5D0</color>
+    <color name="textMuted">#6C7795</color>
+    <color name="textTerms">#A0AAC2</color>
+
+    <color name="black">#000000</color>
+    <color name="white">#FFFFFF</color>
+    <color name="scrim">#B3000000</color>
+    <color name="scrimDialog">#D3000000</color>
+    <color name="scrimBackdrop">#A8000000</color>
+    <color name="glassPill">#28E3E0E0</color>
+    <color name="multiUserBox">#1AFFFFFF</color>
+    <color name="multiUserScrim">#B3000000</color>
+    <color name="badge">#8382FF</color>
+    <color name="success">#03E334</color>
+    <color name="warning">#FBBF24</color>
+    <color name="focusRing">#C2C1FF</color>
+    <color name="progressTrack">#555555</color>
+    <color name="transparent">#00000000</color>
+</resources>

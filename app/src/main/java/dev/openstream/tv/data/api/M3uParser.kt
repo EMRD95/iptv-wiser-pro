@@ -1,0 +1,197 @@
+package dev.openstream.tv.data.api
+
+/** One entry parsed from an M3U / M3U8 playlist. */
+data class M3uEntry(
+    val name: String,
+    val url: String,
+    val logo: String = "",
+    val group: String = "",
+    val tvgId: String = "",
+    val duration: Int = -1,
+    val kind: String = "live", // live | movie | series
+    val containerExtension: String = "",
+    val userAgent: String = "",
+    val referer: String = ""
+)
+
+data class M3uResult(
+    val entries: List<M3uEntry>,
+    val epgUrl: String = ""
+)
+
+/**
+ * Tolerant M3U parser. Handles #EXTINF attributes (tvg-id, tvg-logo, group-title),
+ * #EXTGRP, #EXTVLCOPT (http-user-agent / http-referrer), #KODIPROP and BOM/CRLF.
+ */
+object M3uParser {
+
+    private val ATTR_REGEX = Regex("([A-Za-z0-9_-]+)=\"([^\"]*)\"")
+
+    private val VIDEO_EXTENSIONS = setOf(
+        "mp4", "mkv", "avi", "mov", "webm", "m4v", "mpg", "mpeg", "wmv", "flv", "3gp", "ogv", "divx"
+    )
+
+    private val SERIES_REGEX = Regex("^(.*?)[\\s._-]*[Ss](\\d{1,2})[\\s._-]*[Ee](\\d{1,3})(.*)$")
+
+    fun parse(text: String): M3uResult {
+        val entries = ArrayList<M3uEntry>()
+        var epgUrl = ""
+
+        var pendingDuration = -1
+        var pendingAttrs: Map<String, String> = emptyMap()
+        var pendingName = ""
+        var pendingGroup = ""
+        var pendingUa = ""
+        var pendingReferer = ""
+        var hasExtInf = false
+
+        val lines = text.replace("\r\n", "\n").replace('\r', '\n').split('\n')
+
+        for (rawLine in lines) {
+            val line = rawLine.trim().trimStart('\uFEFF')
+            if (line.isEmpty()) continue
+
+            when {
+                line.startsWith("#EXTM3U", ignoreCase = true) -> {
+                    epgUrl = readAttr(line, "x-tvg-url").ifBlank { readAttr(line, "url-tvg") }
+                    pendingAttrs = emptyMap()
+                }
+
+                line.startsWith("#EXTINF", ignoreCase = true) -> {
+                    hasExtInf = true
+                    pendingAttrs = parseAttrs(line)
+                    val commaIdx = nameStartIndex(line)
+                    pendingName = if (commaIdx >= 0) line.substring(commaIdx + 1).trim() else ""
+                    pendingDuration = line.removePrefix("#EXTINF:")
+                        .substringBefore(' ')
+                        .substringBefore(',')
+                        .toIntOrNull() ?: -1
+                    pendingGroup = pendingAttrs["group-title"] ?: ""
+                    pendingUa = ""
+                    pendingReferer = ""
+                }
+
+                line.startsWith("#EXTGRP", ignoreCase = true) -> {
+                    val g = line.substringAfter(':').trim()
+                    if (g.isNotEmpty()) pendingGroup = g
+                }
+
+                line.startsWith("#EXTVLCOPT", ignoreCase = true) -> {
+                    val opt = line.substringAfter(':').trim()
+                    when {
+                        opt.startsWith("http-user-agent=", true) -> pendingUa = opt.substringAfter('=').trim()
+                        opt.startsWith("http-referrer=", true) || opt.startsWith("http-referer=", true) ->
+                            pendingReferer = opt.substringAfter('=').trim()
+                    }
+                }
+
+                line.startsWith("#KODIPROP", ignoreCase = true) -> {
+                    // inputstream.adaptive properties are ignored (not supported by Media3/LibVLC).
+                }
+
+                line.startsWith("#") -> {
+                    // Unknown directive, ignore.
+                }
+
+                else -> {
+                    // A URL line.
+                    if (!hasExtInf) {
+                        // Bare URL list without #EXTINF: still useful.
+                        entries.add(buildEntry(url = line, name = "", attrs = emptyMap(), group = "", duration = -1, ua = "", ref = ""))
+                    } else {
+                        entries.add(buildEntry(line, pendingName, pendingAttrs, pendingGroup, pendingDuration, pendingUa, pendingReferer))
+                    }
+                    hasExtInf = false
+                    pendingName = ""
+                    pendingGroup = ""
+                    pendingUa = ""
+                    pendingReferer = ""
+                    pendingAttrs = emptyMap()
+                    pendingDuration = -1
+                }
+            }
+        }
+        return M3uResult(entries, epgUrl)
+    }
+
+    private fun buildEntry(
+        url: String,
+        name: String,
+        attrs: Map<String, String>,
+        group: String,
+        duration: Int,
+        ua: String,
+        ref: String
+    ): M3uEntry {
+        val cleanUrl = url.substringBefore('|').trim() // strip Kodi "|User-Agent=..." suffix
+        val path = cleanUrl.substringBefore('?').substringBefore('#')
+        val ext = path.substringAfterLast('.', "").lowercase()
+        val lowerPath = path.lowercase()
+
+        var kind = "live"
+        var container = ""
+
+        val isSeriesPath = lowerPath.contains("/series/")
+        val seriesMatch = SERIES_REGEX.matchEntire(name.trim())
+
+        if (isSeriesPath || (seriesMatch != null && ext in VIDEO_EXTENSIONS)) {
+            kind = "series"
+            container = ext
+        } else if (lowerPath.contains("/movie/") || ext in VIDEO_EXTENSIONS) {
+            kind = "movie"
+            container = ext.ifBlank { "mp4" }
+        }
+
+        val displayName = name.ifBlank { path.substringAfterLast('/').substringBeforeLast('.') }
+        return M3uEntry(
+            name = displayName,
+            url = cleanUrl,
+            logo = attrs["tvg-logo"] ?: attrs["logo"] ?: "",
+            group = group.ifBlank { attrs["group-title"] ?: "" }.ifBlank { "Uncategorized" },
+            tvgId = attrs["tvg-id"] ?: "",
+            duration = duration,
+            kind = kind,
+            containerExtension = container,
+            userAgent = ua,
+            referer = ref
+        )
+    }
+
+    /** Returns the index of the comma separating attributes from the display name. */
+    private fun nameStartIndex(line: String): Int {
+        var inQuotes = false
+        var lastQuote = -1
+        for (i in line.indices) {
+            val c = line[i]
+            if (c == '"') {
+                inQuotes = !inQuotes
+                lastQuote = i
+            } else if (c == ',' && !inQuotes) {
+                return i
+            }
+        }
+        // No comma outside quotes: fall back to comma after the last quote, else any comma.
+        val afterQuote = if (lastQuote >= 0) line.indexOf(',', lastQuote) else -1
+        return if (afterQuote >= 0) afterQuote else line.lastIndexOf(',')
+    }
+
+    private fun parseAttrs(line: String): Map<String, String> {
+        val map = HashMap<String, String>()
+        for (m in ATTR_REGEX.findAll(line)) {
+            map[m.groupValues[1].lowercase()] = m.groupValues[2]
+        }
+        return map
+    }
+
+    private fun readAttr(line: String, name: String): String {
+        val m = Regex("$name=\"([^\"]*)\"").find(line)
+        return m?.groupValues?.get(1) ?: ""
+    }
+
+    /** Splits a "Show S01E02" style title into (series, season, episode). Returns null when not matched. */
+    fun parseSeriesEpisode(name: String): Triple<String, Int, Int>? {
+        val m = SERIES_REGEX.matchEntire(name.trim()) ?: return null
+        val title = m.groupValues[1].trim().trimEnd('-', '_', '.', ' ').ifBlank { "Series" }
+        return Triple(title, m.groupValues[2].toIntOrNull() ?: 1, m.groupValues[3].toIntOrNull() ?: 1)
+    }
+}

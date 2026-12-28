@@ -1,0 +1,306 @@
+# OpenStream TV
+
+A free, open-source IPTV player for Android TV, Android phones and tablets, written from
+scratch in Kotlin under the GPL-3.0. It handles Xtream Codes accounts and M3U playlists:
+live TV with EPG, movies, series, catch-up, multi-screen, parental control, several player
+engines and background refresh.
+
+The interface is inspired by IPTV Smarters Pro, whose layout is simple and pleasant to use.
+This is an independent project: new code, new resources, no code or assets taken from any
+other app, and no affiliation with or endorsement by Smarters Pro.
+
+* License: GPL-3.0 (`LICENSE`)
+
+## Screenshots
+
+| Home (Android TV) | Live TV (Grouped + EPG filter) |
+|---|---|
+| ![Home TV](docs/screenshots/home_tv.png) | ![Live TV](docs/screenshots/live_tv.png) |
+
+| Movies (Left rail + rows) | Login (QR transfer) |
+|---|---|
+| ![Movies TV](docs/screenshots/movies_tv.png) | ![Login TV](docs/screenshots/login_tv.png) |
+
+<p align="center">
+  <img src="docs/screenshots/live_phone.png" width="240" alt="Live categories on phone" />
+</p>
+
+---
+
+## Features
+
+### Accounts & playlists
+* Xtream Codes login (`player_api.php`), account validation, expiry / trial / max-connections display
+* M3U playlists by URL or local file (`#EXTM3U` attributes, `#EXTGRP`, `#EXTVLCOPT`, Kodi `|` params)
+* Local Wi-Fi QR transfer (`LocalSetupServer` + pure-Kotlin QR encoder): send Xtream or M3U credentials from a phone browser directly to Android TV (ephemeral port, 60-bit token, 10-min TTL)
+* Multiple profiles with one-tap switching, account summary and sign-out
+* Per-profile content cache in Room, so switching profiles is instant and offline-browsable
+
+### Live TV
+* Category sidebar with hide/reorder/sort manager (↑ / ↓ / hide / A–Z / Z–A), search, and channel numbers/logos
+* Grouped "All" view sorted by category order, plus compact SQLite-indexed filter to hide channels without EPG
+* Inline preview player on TV / wide screens (focus-driven) and direct TV Guide shortcut
+* Now / next EPG in the channel list
+* Full-screen player: channel zapping (prev/next, D-pad up/down, uniform random surfing, vertical TikTok-style swipe), PiP on phones, channel list drawer, favorites, control lock, info panel, EPG strip, catch-up entry point
+
+### EPG
+* XMLTV import from the panel (`xmltv.php`), a custom URL, or the M3U `x-tvg-url` header
+* Gzip and plain XML, streaming SAX parser (handles 100k+ programmes)
+* TV Guide screen: channels, day selector (yesterday → +6 days), programme details
+* Programme reminders scheduled with AlarmManager → notification (boot-persistent)
+* Catch-up (TV archive) playback through the Xtream `timeshift` endpoint
+
+### Movies & series
+* Left-side 3-button rail: inline search, picture-rows ↔ text-only category list toggle, and category hide/reorder/sort manager
+* Poster grids per category, sort by name / rating / date added, auto-hidden zero/missing ratings
+* Movie details: backdrop, poster, plot, cast, director, genre, duration, trailer (YouTube), auto-focused Play button on TV
+* Series details: seasons, episodes, episode thumbnails, plot, next-episode autoplay
+* "Continue watching" with resume prompt, progress bars, per-episode positions
+* Related titles, favorites (long-press or heart)
+
+### Search
+* Global search across live channels, movies and series with debounce
+* Category chips (All / Live / Movies / Series), persistent search history
+
+### Player
+* Two engines behind one interface: **libmpv** (self-built `openstream-libmpv.aar`, **default** on API 26+) and **Media3 ExoPlayer** (automatic fallback on API 21–25); mpv has a direct MediaCodec surface path with a GPU and a software fallback ladder, and reads MPEG-TS, AC3/EAC3/DTS and other streams ExoPlayer cannot
+* Subtitles on mpv via overlay rendering on `mediacodec_embed` and automatic `vo=gpu` upgrade for bitmap codecs (PGS/DVB/DVD/teletext), with TV auto-scaling (`1.6×`), color/background styles, and live delay adjustment (`±s`)
+* Default engine selectable per content type (live / movies / series); one tap switches engine
+* TLS certificate verification toggle for mpv (off by default: IPTV panels often use self-signed certificates; turn it on to use the Android system CA store)
+* Aspect ratio modes (auto, fit, fill, zoom, 16:9, 4:3), playback speed, buffer size
+* Progressive TV remote seeking (`30s → 60s → 120s → 300s` on hold), focus halo on seek bar, fade-out controls with Back-button grace period
+* Audio and subtitle track selection, subtitle language and size preferences
+* External player hand-off, retry, engine switching on error
+* Auto-hide controls, D-pad (`DPAD_CENTER`/`MEDIA_PLAY_PAUSE`/`CAPTIONS`/`INFO`/`MENU`) and touch navigation, immersive full screen, keep-screen-on, PiP on smartphones
+
+### Multi-screen
+* Up to 4 live channels playing simultaneously (2×2 grid) with a channel picker per tile
+
+### Parental control
+* 4-digit PIN (set / change / remove), restricted category picker (per kind)
+* Restricted categories hidden (or shown locked) across live / movies / series
+* PIN prompt before playing restricted content
+
+### TMDB metadata (optional, bring your own key)
+* Enriches movie and series details with a TMDB overview, genres, cast & director, normalized
+  rating, year, runtime, backdrop/poster art and a YouTube trailer
+* Uses the provider `tmdb_id` when present, otherwise searches TMDB and matches titles with a
+  normalized, year-aware scorer (`TmdbMatcher`)
+* Three credential tiers: your own TMDB v3 API key (or v4 read token), a self-hosted base URL
+  (proxy / Cloudflare Worker that injects a key) or a key-server URL returning
+  `{"v":1,"key":"…"}` — no key is shipped in the APK
+* Responses are cached in Room for 30 days (misses for 7 days) and requests are throttled
+
+### Languages
+* 17 locales: English (default), Français, Español, Deutsch, Italiano, Português, Русский,
+  العربية, Türkçe, Polski, Nederlands, Українська, Svenska, Dansk, Čeština, Română, Ελληνικά
+* In-app language picker (Settings → Language) using AppCompat per-app locales, plus the
+  Android 13+ system per-app language screen (`localeConfig`)
+* French is fully translated, the other locales cover the core navigation/settings strings
+  and fall back to English for the rest
+
+### Settings
+* General: manual sync, skippable live sync banner, background refresh (WorkManager, configurable interval),
+  top-right Speed Test, category hide/reorder/sort manager, EPG in channel lists, auto-clear cache, custom User-Agent
+* Backup: local JSON export/import of settings & favorites (no passwords or secrets)
+* Player: engines, buffer, aspect, subtitle size/style/language, speed
+* EPG: custom URL, past/future day window, refresh now, direct reminder manager
+* Parental control, playlists & profiles, Metadata (TMDB), Language, about/license
+* Android 15/16 edge-to-edge safe system bar & display cutout insets
+
+M3U profiles also get basic series detection (`S01E02` naming) and VOD detection by
+extension.
+
+---
+
+## Screens
+
+| Screen | Activity |
+|---|---|
+| Sign in / add playlist | `ui.LoginActivity` |
+| Dashboard (Home, Live, Movies, Series, Search tabs) | `ui.MainActivity` |
+| Movie / series details | `ui.details.DetailsActivity` |
+| TV Guide | `ui.epg.EpgActivity` |
+| Multi-screen | `ui.multiscreen.MultiScreenActivity` |
+| Player (live / VOD / episode) | `ui.player.PlayerActivity` |
+| Playlists & profiles | `ui.profiles.ProfilesActivity` |
+| Settings | `ui.settings.SettingsActivity` |
+
+## TMDB metadata
+
+TMDB is **off by default** and needs no key from us. Open **Settings → Metadata (TMDB)** and either:
+
+1. **Your own key** — create one free at https://www.themoviedb.org/settings/api and paste the
+   v3 API key (a v4 read access token is also accepted and sent as a Bearer header), or
+2. **A proxy** — set a base URL (e.g. a Cloudflare Worker like OwnTV's
+   `extras/worker/tmdb`) that adds its own key; leave the API key empty, or
+3. **A key server** — set a URL returning `{"v":1,"key":"…"}`; the key is fetched on demand and
+   cached for 6 hours.
+
+The details screen then shows "Metadata provided by TMDB" and fills the overview, cast, director,
+genres, rating, runtime, backdrop/poster and trailer. Provider data always wins for playback;
+TMDB only fills or upgrades presentation fields. All lookups are cached in the `tmdb_cache`
+table and rate-limited (4 requests/second worst case).
+
+The access-tier design (own key / self-hosted URL / key file) and the title-matching idea are
+inspired by [OwnTV](https://github.com/ahXN00/OwnTV) (GPL-3.0). The implementation here is
+independent (Kotlin, OkHttp, `org.json`, no shared code).
+
+## Languages
+
+Strings are externalised in `res/values/strings.xml`. Translations live in
+`res/values-<language>/strings.xml`; missing entries fall back to English, so a locale can be
+completed incrementally. To add a language: copy the base file, translate, and add the code to
+`dev.openstream.tv.util.Languages.supportedTags` and `res/xml/locales_config.xml`.
+
+## Architecture
+
+```
+app/src/main/java/dev/openstream/tv/
+├── OpenStreamApp.kt          Application + AppContainer (Room DB, prefs, repository)
+├── data/
+│   ├── api/                  XtreamClient (player_api.php, xmltv.php, URL builders),
+│   │                         M3uParser, XmltvParser (SAX), models
+│   ├── db/                   Room entities, DAOs, AppDatabase (15 tables)
+│   ├── prefs/                AppPrefs (typed SharedPreferences)
+│   └── repo/                 ContentRepository: login, M3U import, sync engine, EPG, series info
+├── notifications/            Notification channel, reminders, AlarmManager scheduler, boot receiver
+├── ui/
+│   ├── adapters/             RecyclerView adapters (posters, channels, programmes, episodes…)
+│   ├── common/               Shared grid fragment, dialogs
+│   ├── home/ live/ movies/ series/ search/ details/ epg/ multiscreen/ profiles/ settings/
+│   ├── player/               PlayerEngine interface, ExoEngine, MpvEngine, MpvOptions, PlayerActivity
+│   └── Nav.kt                Intent factory
+├── util/                     Formatting helpers, parental-category helper
+└── work/                     RefreshWorker + WorkManager scheduling
+```
+
+* **State**: Room (`Flow` queries drive the UI) + `MutableStateFlow<SyncState>` for sync progress.
+* **Networking**: OkHttp + `org.json` (parsers are hand-written and unit tested).
+* **Images**: Coil.
+* **Sync**: one pass per profile — live categories/streams, VOD categories/streams,
+  series categories/streams — then XMLTV EPG restricted to the profile's channel ids and a
+  configurable day window. Xtream JSON payloads are streamed straight to disk and parsed with
+  `android.util.JsonReader` in transactional chunks (500 rows) to keep memory flat on 300k+ item panels,
+  while preserving user-customized category `hidden`/`position` flags.
+* **Playback**: `PlayerEngine` abstracts libmpv and ExoPlayer (prepare/play/seek/tracks/
+  speed/aspect/release). `PlayerActivity` owns the overlay UI, progress saving, channel
+  zapping, episode autoplay and the parental gate. mpv options live in a pure `MpvOptions`
+  builder (unit tested); an error on the MediaCodec surface profile falls back to GPU then
+  software decoding. libmpv is used as the primary engine instead of libVLC: both ship
+  `libc++_shared.so` builds that cannot coexist, and libmpv already covers libVLC's demuxer
+  and codec range. mpv needs API 26+, older devices stay on ExoPlayer.
+
+## Build
+
+Requirements: JDK 17, Android SDK platform 36 + build-tools 35.0.0, Gradle 8.9 (or the
+wrapper). `libmpv` is bundled as a self-built reproducible AAR (`app/libs/openstream-libmpv.aar`,
+package `dev.openstream.mpv.MPVLib`, FFmpeg 9.1 + mpv + libass, 16 KB page-aligned for
+`armeabi-v7a`, `arm64-v8a`, `x86_64`, no external Maven repository required).
+
+```bash
+export ANDROID_HOME=$HOME/tools/android-sdk
+export JAVA_HOME=$HOME/tools/jdk-17.0.21.1+2
+
+# Debug
+./gradlew :app:assembleDebug            # -> app/build/outputs/apk/debug/
+# Release (signed, R8 + resource shrinking, ABI splits)
+./gradlew :app:assembleRelease          # -> app/build/outputs/apk/release/
+# Unit + Robolectric tests
+./gradlew :app:testDebugUnitTest
+```
+
+Release signing reads `signing/keystore.properties` (not committed, keystores are gitignored):
+
+```properties
+storeFile=signing/openstream.jks
+storePassword=…
+keyAlias=openstream
+keyPassword=…
+```
+
+Artifacts: `app-armeabi-v7a-release.apk`, `app-arm64-v8a-release.apk`,
+`app-x86_64-release.apk` and `app-universal-release.apk`.
+
+## Tests
+
+97 JVM tests (`app/src/test`):
+
+* `M3uParserTest` (11) — attributes, quoted commas, `#EXTGRP`, `#EXTVLCOPT`, CRLF/BOM,
+  VOD/series detection, 500-channel playlist.
+* `XmltvParserTest` (8) — SAX parsing, channel/time filtering, XMLTV date formats (offsets,
+  `Z`, `YYYY-MM-DD HH:MM:SS`), 2 000-programme guide.
+* `FormatTest` (11) — durations, timezones, URL normalisation, stream/timeshift URL builders,
+  zero-rating hiding, adult-name heuristic.
+* `LocalSetupAndQrTest` (3) — local HTTP token/security/submission flow and ISO/IEC 18004 QR
+  matrix generation (V1–V6, EC-M).
+* `RepositorySyncTest` (10, Robolectric + MockWebServer) — real Room database and real HTTP:
+  login, streaming Xtream sync, EPG, base64 short-EPG, catch-up table, VOD info, series
+  episodes, favorites, continue-watching, M3U import + sync, profile deletion.
+* `TmdbTest` (15) — title normalization, year extraction, candidate scoring, movie/TV payload
+  parsing, JSON round-trip, image URLs, API-key / Bearer / key-less proxy requests
+  (MockWebServer).
+* `TmdbRepositoryTest` (8, Robolectric + MockWebServer) — search → details resolution, caching,
+  negative caching, key-file credential, disabled state, connection test, cache clearing.
+* `MpvOptionsTest` (18) — the mpv option set: decode profiles and fallbacks, overlay vs GPU
+  subtitle modes, TV subtitle auto-scaling, progressive `SeekHelper`, IPTV-essential options,
+  live vs VOD buffers, TLS verification modes, HLS vs raw-TS reconnect options, optional headers.
+* `UiSmokeTest` (13, Robolectric) — Login tabs, Settings rows + settings button, Home sections,
+  Live grouped channel list + categories + phone flow, huge 2,500-movie list, left rail,
+  movie/series details, TMDB enrichment, TV Guide programmes, Android 15/16 system bar insets.
+
+## API compatibility
+
+OpenStream TV speaks the standard Xtream Codes protocol:
+
+| Purpose | Endpoint |
+|---|---|
+| Login / account | `GET {server}/player_api.php?username&password` |
+| Live categories / streams | `player_api.php?action=get_live_categories` / `get_live_streams` |
+| VOD categories / streams | `action=get_vod_categories` / `get_vod_streams` |
+| Series categories / list | `action=get_series_categories` / `get_series` |
+| Series details | `action=get_series_info&series_id=` |
+| VOD details | `action=get_vod_info&vod_id=` |
+| Short EPG | `action=get_short_epg&stream_id=&limit=` |
+| Catch-up table | `action=get_simple_data_table&stream_id=` |
+| EPG (XMLTV) | `GET {server}/xmltv.php?username&password` |
+| Live stream | `{server}/live/{user}/{pass}/{id}.{m3u8\|ts}` |
+| Movie | `{server}/movie/{user}/{pass}/{id}.{container}` |
+| Episode | `{server}/series/{user}/{pass}/{episode_id}.{container}` |
+| Catch-up | `{server}/timeshift/{user}/{pass}/{minutes}/{yyyy-MM-dd:HH-mm}/{id}.{ext}` |
+
+## Not included
+
+OpenStream TV stays local-first and free; some commercial features are intentionally
+left out:
+
+| Feature | Status |
+|---|---|
+| Cloud accounts / push messaging / analytics / crash reporting | none, local Room database only |
+| Panel announcements, device management, billing, ads | none |
+| In-app purchases / "premium" tiers | none, every feature is free |
+| Alternative login modes (OneStream B2C, Amazon Cognito) | not implemented (Xtream Codes + M3U + LAN QR setup) |
+| TMDB metadata | optional, user-supplied key / proxy / key file (no key in the APK) |
+| Downloads / DVR recording, external storage import | not implemented |
+| UI languages | 17 locales with in-app language picker (English & French 100%, 15 others core strings) |
+
+Honest notes:
+
+* libmpv (~22 MB per ABI) makes the APKs large: a per-ABI release APK is 24–30 MB, the
+  universal one ~72 MB. Use a per-ABI APK on devices.
+* EPG reminders use exact alarms when the OS allows it, otherwise inexact alarms.
+* The mpv engine needs API 26+; older devices fall back to ExoPlayer automatically.
+
+## Credits
+
+AndroidX / Material Components, Media3 (ExoPlayer), libmpv (self-built
+`dev.openstream.mpv.MPVLib` / FFmpeg 9.1, GPL-3.0-or-later), OkHttp, Coil, Room, Kotlin
+coroutines — all under their respective licenses.
+
+[Movie Data (TMDB)](https://www.themoviedb.org) is used for optional metadata; this product
+uses the TMDB API but is not endorsed or certified by TMDB.
+
+Design inspiration for the optional metadata tiers, title matching and the mpv option
+ladder: [OwnTV](https://github.com/ahXN00/OwnTV) by ahXN00 (GPL-3.0).
+
+OpenStream TV is licensed under the GNU General Public License v3.0 or later.

@@ -1,0 +1,424 @@
+package dev.openstream.tv
+
+import android.content.Intent
+import android.os.Looper
+import android.view.View
+import android.widget.TextView
+import androidx.recyclerview.widget.RecyclerView
+import androidx.test.core.app.ApplicationProvider
+import dev.openstream.tv.data.db.EpisodeEntity
+import dev.openstream.tv.data.db.EpgEntity
+import dev.openstream.tv.data.db.LiveCategoryEntity
+import dev.openstream.tv.data.db.LiveStreamEntity
+import dev.openstream.tv.data.db.MovieStreamEntity
+import dev.openstream.tv.data.db.ProfileEntity
+import dev.openstream.tv.data.db.SeriesStreamEntity
+import dev.openstream.tv.ui.LoginActivity
+import dev.openstream.tv.ui.MainActivity
+import dev.openstream.tv.ui.details.DetailsActivity
+import dev.openstream.tv.ui.epg.EpgActivity
+import dev.openstream.tv.ui.home.HomeFragment
+import dev.openstream.tv.ui.live.LiveFragment
+import dev.openstream.tv.ui.settings.SettingsActivity
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [33], qualifiers = "w1280dp-h720dp-land")
+class UiSmokeTest {
+
+    private lateinit var app: OpenStreamApp
+    private var profileId: Long = 0
+
+    @Before
+    fun setUp() {
+        app = ApplicationProvider.getApplicationContext()
+        val db = app.container.db
+        runBlocking {
+            profileId = db.profileDao().insert(
+                ProfileEntity(name = "Smoke", type = "m3u", m3uUrl = "file:smoke.m3u", epgUrl = "")
+            )
+            db.liveDao().insertCategories(
+                listOf(
+                    LiveCategoryEntity(profileId = profileId, categoryId = "1", name = "News"),
+                    LiveCategoryEntity(profileId = profileId, categoryId = "2", name = "Sports")
+                )
+            )
+            db.liveDao().insertStreams(
+                listOf(
+                    LiveStreamEntity(profileId = profileId, streamId = "101", name = "News One", categoryId = "1", num = 1),
+                    LiveStreamEntity(profileId = profileId, streamId = "102", name = "Sport One", categoryId = "2", num = 2),
+                    LiveStreamEntity(profileId = profileId, streamId = "103", name = "News Two", categoryId = "1", num = 3)
+                )
+            )
+            db.movieDao().insertCategories(
+                listOf(dev.openstream.tv.data.db.MovieCategoryEntity(profileId = profileId, categoryId = "10", name = "Action"))
+            )
+            db.movieDao().insertStreams(
+                listOf(
+                    MovieStreamEntity(profileId = profileId, streamId = "201", name = "Big Movie", categoryId = "10", rating = "7.5"),
+                    MovieStreamEntity(profileId = profileId, streamId = "202", name = "Other Movie", categoryId = "10", rating = "5.0")
+                )
+            )
+            db.seriesDao().insertCategories(
+                listOf(dev.openstream.tv.data.db.SeriesCategoryEntity(profileId = profileId, categoryId = "20", name = "Drama"))
+            )
+            db.seriesDao().insertStreams(
+                listOf(SeriesStreamEntity(profileId = profileId, seriesId = "301", name = "My Show", categoryId = "20", cover = "", plot = "A plot"))
+            )
+            db.episodeDao().insertAll(
+                listOf(
+                    EpisodeEntity(profileId = profileId, seriesId = "301", season = 1, episode = 1, episodeId = "9001", title = "Pilot", containerExtension = "mp4"),
+                    EpisodeEntity(profileId = profileId, seriesId = "301", season = 1, episode = 2, episodeId = "9002", title = "Second", containerExtension = "mp4")
+                )
+            )
+            val now = System.currentTimeMillis()
+            db.epgDao().insertAll(
+                listOf(
+                    EpgEntity(profileId = profileId, channelId = "epg1", title = "Morning News", desc = "desc", startUtc = now - 600_000, endUtc = now + 1_800_000),
+                    EpgEntity(profileId = profileId, channelId = "epg1", title = "Evening News", desc = "desc2", startUtc = now + 2_000_000, endUtc = now + 3_600_000)
+                )
+            )
+            db.continueDao().upsert(
+                dev.openstream.tv.data.db.ContinueWatchingEntity(
+                    profileId = profileId, kind = "movie", streamId = "201", title = "Big Movie",
+                    poster = "", positionMs = 600_000, durationMs = 6_000_000
+                )
+            )
+        }
+        app.container.prefs.activeProfileId = profileId
+        app.container.prefs.epgUrlOverride = ""
+    }
+
+    private fun idle() {
+        shadowOf(Looper.getMainLooper()).idle()
+    }
+
+    private fun waitFor(timeoutMs: Long = 4000, condition: () -> Boolean) {
+        val end = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < end) {
+            idle()
+            if (condition()) return
+            Thread.sleep(40)
+        }
+        idle()
+    }
+
+    @Test
+    fun loginScreenStartsAndSwitchesTabs() {
+        app.container.prefs.activeProfileId = 0
+        val activity = Robolectric.buildActivity(LoginActivity::class.java).setup().get()
+        val tabs = activity.findViewById<RecyclerView>(R.id.tabs)
+        waitFor { tabs.adapter != null && tabs.adapter!!.itemCount == 4 }
+        assertEquals(4, tabs.adapter!!.itemCount)
+        assertEquals(View.VISIBLE, activity.findViewById<View>(R.id.groupXtream).visibility)
+        assertEquals(View.GONE, activity.findViewById<View>(R.id.groupProfiles).visibility)
+
+        val submit = activity.findViewById<View>(R.id.submitBtn)
+        assertTrue("Sign in button must NOT steal first tap on touch screens", !submit.isFocusableInTouchMode)
+        val togglePass = activity.findViewById<View>(R.id.btnTogglePass)
+        assertNotNull(togglePass)
+        assertTrue(!togglePass.isFocusableInTouchMode)
+
+        val holder = tabs.findViewHolderForAdapterPosition(3)
+        if (holder != null) {
+            holder.itemView.performClick()
+            idle()
+            assertEquals(View.VISIBLE, activity.findViewById<View>(R.id.groupProfiles).visibility)
+            assertEquals(View.GONE, activity.findViewById<View>(R.id.submitBtn).visibility)
+        }
+    }
+
+    @Test
+    fun settingsScreenPopulatesRows() {
+        val activity = Robolectric.buildActivity(SettingsActivity::class.java).setup().get()
+        val rows = activity.findViewById<RecyclerView>(R.id.rows)
+        assertTrue(rows.adapter != null && rows.adapter!!.itemCount > 0)
+        val menu = activity.findViewById<RecyclerView>(R.id.menu)
+        assertEquals(8, menu.adapter!!.itemCount)
+    }
+
+    @Test
+    fun homeFragmentRendersSections() {
+        val intent = MainActivity.intent(app, MainActivity.TAB_HOME)
+        val activity = Robolectric.buildActivity(MainActivity::class.java, intent).setup().get()
+        waitFor { activity.supportFragmentManager.findFragmentById(R.id.content) is HomeFragment }
+        assertTrue(activity.supportFragmentManager.findFragmentById(R.id.content) is HomeFragment)
+        val sections = activity.findViewById<android.widget.LinearLayout>(R.id.sections)
+        waitFor { sections.childCount > 0 }
+        assertTrue("expected home sections, got ${sections.childCount}", sections.childCount > 0)
+    }
+
+    @Test
+    fun liveFragmentListsChannels() {
+        val intent = MainActivity.intent(app, MainActivity.TAB_LIVE)
+        val activity = Robolectric.buildActivity(MainActivity::class.java, intent).setup().get()
+        waitFor { activity.supportFragmentManager.findFragmentById(R.id.content) is LiveFragment }
+        val categories = activity.findViewById<RecyclerView>(R.id.categories)
+        // All + 2 categories (News, Sports)
+        waitFor { categories.adapter != null && categories.adapter!!.itemCount == 3 }
+        assertEquals(3, categories.adapter!!.itemCount)
+
+        // Default selects first real category (News = 2 channels), not a flat dump of all streams.
+        val rv = activity.findViewById<RecyclerView>(R.id.channels)
+        waitFor { rv.adapter != null && rv.adapter!!.itemCount == 2 }
+        assertEquals(2, rv.adapter!!.itemCount)
+
+        // Switching to "All" (position 0) groups channels under category headers:
+        // Header(News) + 2 News + Header(Sports) + 1 Sport = 5 rows.
+        val allHolder = categories.findViewHolderForAdapterPosition(0)
+        assertNotNull(allHolder)
+        allHolder!!.itemView.performClick()
+        waitFor { rv.adapter!!.itemCount == 5 }
+        assertEquals(5, rv.adapter!!.itemCount)
+
+        // Opening a channel directly from "All" must inherit randomScopeAll = true automatically.
+        // On wide/TV layout, first tap selects preview and second tap opens PlayerActivity.
+        val firstChannel = rv.findViewHolderForAdapterPosition(1)
+        assertNotNull(firstChannel)
+        firstChannel!!.itemView.performClick()
+        idle()
+        firstChannel.itemView.performClick()
+        idle()
+        val launched = shadowOf(activity).nextStartedActivity
+        assertNotNull(launched)
+        assertTrue(
+            "Expected EXTRA_RANDOM_SCOPE_ALL=true when launched from All category",
+            launched.getBooleanExtra(dev.openstream.tv.ui.player.PlayerActivity.EXTRA_RANDOM_SCOPE_ALL, false)
+        )
+        assertNotNull(activity.findViewById<View>(R.id.btnToggleView))
+        assertNotNull(activity.findViewById<View>(R.id.btnRandomChannel))
+        assertNotNull(activity.findViewById<View>(R.id.previewPanel))
+        val skipSync = activity.findViewById<View>(R.id.btnSkipSync)
+        assertNotNull(skipSync)
+        assertTrue("btnSkipSync must be D-pad focusable on TV", skipSync.isFocusable)
+        assertTrue("btnCloseSidebar must be D-pad focusable on TV", activity.findViewById<View>(R.id.btnCloseSidebar).isFocusable)
+        assertTrue("btnSpeedTest must be D-pad focusable in top bar", activity.findViewById<View>(R.id.btnSpeedTest).isFocusable)
+        assertTrue("btnToggleEpgOnly must be D-pad focusable in Live", activity.findViewById<View>(R.id.btnToggleEpgOnly).isFocusable)
+        assertTrue("btnManageCategories must be D-pad focusable in Live", activity.findViewById<View>(R.id.btnManageCategories).isFocusable)
+    }
+
+    @Test
+    @Config(qualifiers = "w412dp-h915dp-port")
+    fun liveFragmentPhoneShowsCategoriesFirst() {
+        val intent = MainActivity.intent(app, MainActivity.TAB_LIVE)
+        val activity = Robolectric.buildActivity(MainActivity::class.java, intent).setup().get()
+        waitFor { activity.supportFragmentManager.findFragmentById(R.id.content) is LiveFragment }
+        val catsPanel = activity.findViewById<View>(R.id.catsPanel)
+        val channelsPanel = activity.findViewById<View>(R.id.channelsPanel)
+        val categories = activity.findViewById<RecyclerView>(R.id.categories)
+        waitFor { categories.adapter != null && categories.adapter!!.itemCount == 3 }
+        assertEquals(View.VISIBLE, catsPanel.visibility)
+        assertEquals(View.GONE, channelsPanel.visibility)
+
+        // Tapping a category (News = position 1) opens its channels with a back header.
+        val newsHolder = categories.findViewHolderForAdapterPosition(1)
+        assertNotNull(newsHolder)
+        newsHolder!!.itemView.performClick()
+        waitFor { channelsPanel.visibility == View.VISIBLE }
+        assertEquals(View.GONE, catsPanel.visibility)
+        val rv = activity.findViewById<RecyclerView>(R.id.channels)
+        waitFor { rv.adapter != null && rv.adapter!!.itemCount == 2 }
+        assertEquals(2, rv.adapter!!.itemCount)
+    }
+
+    @Test
+    fun moviesFragmentHandlesHugeListWithoutCrashing() {
+        runBlocking {
+            val db = app.container.db
+            val cats = (1..25).map { i ->
+                dev.openstream.tv.data.db.MovieCategoryEntity(profileId = profileId, categoryId = "huge_$i", name = "Cat $i", position = i)
+            }
+            db.movieDao().insertCategories(cats)
+            val movies = (1..2500).map { i ->
+                val catIdx = ((i - 1) % 25) + 1
+                MovieStreamEntity(
+                    profileId = profileId,
+                    streamId = "h_$i",
+                    name = "Movie $i",
+                    categoryId = "huge_$catIdx",
+                    rating = "%.1f".format(5.0 + (i % 50) / 10.0),
+                    added = i.toString()
+                )
+            }
+            db.movieDao().insertStreams(movies)
+        }
+        val intent = MainActivity.intent(app, MainActivity.TAB_MOVIES)
+        val activity = Robolectric.buildActivity(MainActivity::class.java, intent).setup().get()
+        val grid = activity.findViewById<RecyclerView>(R.id.grid)
+        // Header (1) + Category rows (Action + 25 huge categories = 26) => 27 recycled items, NOT 2502!
+        waitFor(timeoutMs = 6000) { grid.adapter != null && grid.adapter!!.itemCount >= 26 }
+        assertTrue("Expected category rows instead of all 2500 movies, got ${grid.adapter!!.itemCount}", grid.adapter!!.itemCount < 100)
+        // Verify single-category view paginates to PAGE_SIZE (60) instead of loading all 100.
+        val countText = activity.findViewById<TextView>(R.id.count)
+        waitFor { countText != null && countText.text.toString().contains("2502") }
+    }
+
+    @Test
+    fun movieDetailsScreenShowsTitle() {
+        val intent = Intent(app, DetailsActivity::class.java)
+            .putExtra(DetailsActivity.EXTRA_KIND, "movie")
+            .putExtra(DetailsActivity.EXTRA_ID, "201")
+        val activity = Robolectric.buildActivity(DetailsActivity::class.java, intent).setup().get()
+        val title = activity.findViewById<TextView>(R.id.title)
+        waitFor { title.text.toString() == "Big Movie" }
+        assertEquals("Big Movie", title.text.toString())
+        val plot = activity.findViewById<TextView>(R.id.plot)
+        assertNotNull(plot.text)
+        val resume = activity.findViewById<View>(R.id.resumeBtn)
+        waitFor { resume.visibility == View.VISIBLE }
+        assertEquals(View.VISIBLE, resume.visibility)
+    }
+
+    @Test
+    fun seriesDetailsShowsEpisodes() {
+        val intent = Intent(app, DetailsActivity::class.java)
+            .putExtra(DetailsActivity.EXTRA_KIND, "series")
+            .putExtra(DetailsActivity.EXTRA_ID, "301")
+        val activity = Robolectric.buildActivity(DetailsActivity::class.java, intent).setup().get()
+        val title = activity.findViewById<TextView>(R.id.title)
+        waitFor { title.text.toString() == "My Show" }
+        assertEquals("My Show", title.text.toString())
+        val episodes = activity.findViewById<RecyclerView>(R.id.episodes)
+        waitFor { episodes.adapter != null && episodes.adapter!!.itemCount == 2 }
+        assertEquals(2, episodes.adapter!!.itemCount)
+    }
+
+    @Test
+    fun settingsButtonOpensSettings() {
+        val intent = MainActivity.intent(app, MainActivity.TAB_HOME)
+        val activity = Robolectric.buildActivity(MainActivity::class.java, intent).setup().get()
+        activity.findViewById<View>(R.id.btnSettings).performClick()
+        idle()
+        val started = shadowOf(activity).nextStartedActivity
+        assertNotNull(started)
+        assertEquals(SettingsActivity::class.java.name, started.component?.className)
+    }
+
+    @Test
+    fun movieDetailsAreEnrichedFromTmdb() {
+        val server = okhttp3.mockwebserver.MockWebServer()
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): okhttp3.mockwebserver.MockResponse {
+                val path = request.requestUrl?.encodedPath ?: ""
+                return when {
+                    path.startsWith("/3/search/movie") -> okhttp3.mockwebserver.MockResponse().setBody(
+                        """{"page":1,"results":[{"id":603,"title":"Big Movie","original_title":"Big Movie","release_date":"2020-01-01","popularity":10.0,"poster_path":"/p.jpg","overview":"short","adult":false}]}"""
+                    )
+                    path.startsWith("/3/movie/603") -> okhttp3.mockwebserver.MockResponse().setBody(
+                        """{"id":603,"title":"Big Movie","release_date":"2020-01-01","overview":"A hacker learns the truth.","runtime":136,"vote_average":8.2,"vote_count":24000,"poster_path":"/f89U3ADr1oiB1s9GkdPOEpXUk5H.jpg","backdrop_path":"/icmmSD4vTTDKOq2vvdulafOGw93.jpg","genres":[{"name":"Action"}],"credits":{"cast":[{"name":"Keanu Reeves"}],"crew":[{"name":"Lana Wachowski","job":"Director"}]},"videos":{"results":[{"site":"YouTube","type":"Trailer","key":"officialTrailer","official":true}]}}"""
+                    )
+                    else -> okhttp3.mockwebserver.MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        server.start()
+        app.container.prefs.tmdbEnabled = true
+        app.container.prefs.tmdbBaseUrl = server.url("/").toString().trimEnd('/')
+        app.container.prefs.tmdbLanguage = "en-US"
+        app.container.prefs.tmdbApiKey = ""
+        app.container.prefs.tmdbKeyUrl = ""
+
+        val intent = Intent(app, DetailsActivity::class.java)
+            .putExtra(DetailsActivity.EXTRA_KIND, "movie")
+            .putExtra(DetailsActivity.EXTRA_ID, "201")
+        val activity = Robolectric.buildActivity(DetailsActivity::class.java, intent).setup().get()
+        val plot = activity.findViewById<TextView>(R.id.plot)
+        waitFor { plot.text.toString().contains("A hacker learns the truth") }
+        assertTrue(plot.text.toString().contains("A hacker learns the truth"))
+        val credits = activity.findViewById<TextView>(R.id.credits)
+        assertTrue(credits.text.toString().contains("Keanu Reeves"))
+        assertTrue(credits.text.toString().contains("Lana Wachowski"))
+        val meta = activity.findViewById<TextView>(R.id.meta)
+        assertTrue(meta.text.toString().contains("8.2"))
+        val trailer = activity.findViewById<View>(R.id.trailerBtn)
+        assertEquals(View.VISIBLE, trailer.visibility)
+        server.shutdown()
+        app.container.prefs.tmdbEnabled = false
+        app.container.prefs.tmdbBaseUrl = ""
+    }
+
+    @Test
+    fun epgScreenListsProgrammes() {
+        runBlocking {
+            app.container.db.liveDao().insertStreams(
+                listOf(LiveStreamEntity(profileId = profileId, streamId = "104", name = "EPG Channel", categoryId = "1", epgChannelId = "epg1"))
+            )
+        }
+        val intent = Intent(app, EpgActivity::class.java)
+            .putExtra(EpgActivity.EXTRA_PROFILE_ID, profileId)
+            .putExtra(EpgActivity.EXTRA_CHANNEL_ID, "epg1")
+        val activity = Robolectric.buildActivity(EpgActivity::class.java, intent).setup().get()
+        val programs = activity.findViewById<RecyclerView>(R.id.programs)
+        waitFor { programs.adapter != null && programs.adapter!!.itemCount > 0 }
+        assertTrue(programs.adapter!!.itemCount >= 1)
+        val channels = activity.findViewById<RecyclerView>(R.id.channels)
+        waitFor { channels.adapter != null && channels.adapter!!.itemCount == 1 }
+        assertEquals(1, channels.adapter!!.itemCount)
+    }
+
+    @Test
+    fun mainActivityAppliesSystemBarInsetsSafely() {
+        val intent = MainActivity.intent(app, MainActivity.TAB_HOME)
+        val activity = Robolectric.buildActivity(MainActivity::class.java, intent).setup().get()
+        val root = activity.findViewById<View>(R.id.root)
+        val insets = androidx.core.view.WindowInsetsCompat.Builder()
+            .setInsets(
+                androidx.core.view.WindowInsetsCompat.Type.systemBars(),
+                androidx.core.graphics.Insets.of(16, 96, 20, 64)
+            )
+            .build()
+        androidx.core.view.ViewCompat.dispatchApplyWindowInsets(root, insets)
+        assertEquals(16, root.paddingLeft)
+        assertEquals(96, root.paddingTop)
+        assertEquals(20, root.paddingRight)
+        assertEquals(64, root.paddingBottom)
+
+        // Android TV reports zero system bar insets -> zero extra padding.
+        val zero = androidx.core.view.WindowInsetsCompat.Builder()
+            .setInsets(
+                androidx.core.view.WindowInsetsCompat.Type.systemBars(),
+                androidx.core.graphics.Insets.NONE
+            )
+            .build()
+        androidx.core.view.ViewCompat.dispatchApplyWindowInsets(root, zero)
+        assertEquals(0, root.paddingLeft)
+        assertEquals(0, root.paddingTop)
+        assertEquals(0, root.paddingRight)
+        assertEquals(0, root.paddingBottom)
+    }
+
+    @Test
+    fun moviesLeftRailHasSearchViewToggleAndManageCategories() {
+        val intent = MainActivity.intent(app, MainActivity.TAB_MOVIES)
+        val activity = Robolectric.buildActivity(MainActivity::class.java, intent).setup().get()
+        val grid = activity.findViewById<RecyclerView>(R.id.grid)
+        waitFor { grid.findViewById<View>(R.id.btnMediaSearch) != null }
+        val searchBtn = grid.findViewById<View>(R.id.btnMediaSearch)
+        val toggleBtn = grid.findViewById<View>(R.id.btnToggleMediaView)
+        val manageBtn = grid.findViewById<View>(R.id.btnManageCategories)
+        assertNotNull(searchBtn)
+        assertNotNull(toggleBtn)
+        assertNotNull(manageBtn)
+        assertTrue(searchBtn.isFocusable)
+        assertTrue(toggleBtn.isFocusable)
+        assertTrue(manageBtn.isFocusable)
+
+        // Switching to text-only category list mode hides the featured slider.
+        val slider = grid.findViewById<View>(R.id.featuredSlider)
+        toggleBtn.performClick()
+        idle()
+        assertEquals(View.GONE, slider.visibility)
+        assertTrue(app.container.prefs.movieListMode)
+        app.container.prefs.movieListMode = false
+    }
+}

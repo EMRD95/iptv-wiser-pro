@@ -1,0 +1,415 @@
+package dev.openstream.tv.data.transfer
+
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
+import java.io.OutputStream
+import java.net.Inet4Address
+import java.net.NetworkInterface
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.SocketTimeoutException
+import java.net.URLDecoder
+import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.util.Locale
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+
+sealed class TransferPayload {
+    data class Xtream(
+        val name: String,
+        val serverUrl: String,
+        val username: String,
+        val password: String
+    ) : TransferPayload()
+
+    data class M3uUrl(
+        val name: String,
+        val m3uUrl: String,
+        val epgUrl: String
+    ) : TransferPayload()
+}
+
+/**
+ * Ephemeral LAN-only HTTP server allowing users to send Xtream Codes or M3U credentials from a
+ * phone browser straight to Android TV. Bound to an ephemeral port and protected by a one-time
+ * 60-bit random token checked in constant time on every request. Never logs credentials or tokens.
+ */
+class LocalSetupServer(
+    private val defaultFrench: Boolean = Locale.getDefault().language.startsWith("fr"),
+    private val ttlMs: Long = 10 * 60_000L,
+    private val onPayload: (TransferPayload) -> Unit
+) {
+
+    private var serverSocket: ServerSocket? = null
+    private var acceptThread: Thread? = null
+    private val workers = Executors.newFixedThreadPool(4) { r ->
+        Thread(r, "local-setup-http").apply { isDaemon = true }
+    }
+    private val running = AtomicBoolean(false)
+
+    val token: String = generateToken()
+    var port: Int = 0
+        private set
+
+    fun start(): Int {
+        if (running.get()) return port
+        val ss = ServerSocket(0).apply {
+            soTimeout = 1000
+            reuseAddress = true
+        }
+        serverSocket = ss
+        port = ss.localPort
+        running.set(true)
+        val deadline = System.currentTimeMillis() + ttlMs
+        acceptThread = Thread({
+            while (running.get() && System.currentTimeMillis() < deadline) {
+                val client = try {
+                    ss.accept()
+                } catch (_: SocketTimeoutException) {
+                    continue
+                } catch (_: Exception) {
+                    break
+                }
+                try {
+                    workers.execute { handleClient(client) }
+                } catch (_: Exception) {
+                    runCatching { client.close() }
+                }
+            }
+            stop()
+        }, "local-setup-accept").apply {
+            isDaemon = true
+            start()
+        }
+        return port
+    }
+
+    fun urlFor(ip: String): String = "http://$ip:$port/?t=$token"
+
+    fun stop() {
+        if (!running.getAndSet(false)) return
+        runCatching { serverSocket?.close() }
+        serverSocket = null
+        workers.shutdownNow()
+        runCatching { workers.awaitTermination(500, TimeUnit.MILLISECONDS) }
+    }
+
+    private fun handleClient(socket: Socket) {
+        socket.use { s ->
+            s.soTimeout = 10_000
+            val input = BufferedInputStream(s.getInputStream(), 8192)
+            val output = s.getOutputStream()
+
+            val headerBytes = readUntilHeadersEnd(input, MAX_HEADER_BYTES) ?: run {
+                writeResponse(output, 400, "Bad Request", "text/plain; charset=utf-8", "Bad request")
+                return
+            }
+            val headerText = String(headerBytes, StandardCharsets.ISO_8859_1)
+            val lines = headerText.split("\r\n")
+            if (lines.isEmpty()) return
+            val requestParts = lines[0].split(" ")
+            if (requestParts.size < 2) {
+                writeResponse(output, 400, "Bad Request", "text/plain; charset=utf-8", "Bad request")
+                return
+            }
+            val method = requestParts[0].uppercase(Locale.ROOT)
+            val target = requestParts[1]
+            val path = target.substringBefore('?')
+            val query = parseQuery(target.substringAfter('?', ""))
+
+            val headers = HashMap<String, String>()
+            for (i in 1 until lines.size) {
+                val idx = lines[i].indexOf(':')
+                if (idx > 0) {
+                    headers[lines[i].substring(0, idx).trim().lowercase(Locale.ROOT)] =
+                        lines[i].substring(idx + 1).trim()
+                }
+            }
+            val fr = headers["accept-language"]?.lowercase(Locale.ROOT)?.startsWith("fr") ?: defaultFrench
+
+            when {
+                method == "GET" && path == "/" -> {
+                    if (!validToken(query["t"])) {
+                        writeResponse(output, 403, "Forbidden", "text/html; charset=utf-8", errorHtml(fr, if (fr) "Lien invalide ou expiré. Rescannez le QR code sur la TV." else "Invalid or expired link. Please rescan the QR code on your TV."))
+                        return
+                    }
+                    writeResponse(output, 200, "OK", "text/html; charset=utf-8", formHtml(token, fr))
+                }
+                method == "POST" && path == "/submit" -> {
+                    val contentLength = headers["content-length"]?.toIntOrNull() ?: 0
+                    if (contentLength < 0 || contentLength > MAX_BODY_BYTES) {
+                        writeResponse(output, 413, "Payload Too Large", "text/plain; charset=utf-8", "Payload too large")
+                        return
+                    }
+                    val bodyBytes = readExact(input, contentLength) ?: run {
+                        writeResponse(output, 400, "Bad Request", "text/plain; charset=utf-8", "Incomplete body")
+                        return
+                    }
+                    val form = parseFormEncoded(String(bodyBytes, StandardCharsets.UTF_8))
+                    val suppliedToken = query["t"] ?: form["t"]
+                    if (!validToken(suppliedToken)) {
+                        writeResponse(output, 403, "Forbidden", "text/html; charset=utf-8", errorHtml(fr, if (fr) "Jeton invalide." else "Invalid token."))
+                        return
+                    }
+                    val payload = parsePayload(form)
+                    if (payload == null) {
+                        writeResponse(output, 400, "Bad Request", "text/html; charset=utf-8", errorHtml(fr, if (fr) "Veuillez remplir tous les champs requis." else "Please fill in all required fields."))
+                        return
+                    }
+                    writeResponse(output, 200, "OK", "text/html; charset=utf-8", successHtml(fr))
+                    onPayload(payload)
+                }
+                method == "GET" && path == "/favicon.ico" -> {
+                    writeResponse(output, 204, "No Content", "text/plain", "")
+                }
+                path == "/" || path == "/submit" -> {
+                    writeResponse(output, 405, "Method Not Allowed", "text/plain; charset=utf-8", "Method not allowed")
+                }
+                else -> {
+                    writeResponse(output, 404, "Not Found", "text/plain; charset=utf-8", "Not found")
+                }
+            }
+        }
+    }
+
+    private fun validToken(supplied: String?): Boolean {
+        if (supplied.isNullOrBlank()) return false
+        val expectedBytes = token.toByteArray(StandardCharsets.UTF_8)
+        val actualBytes = supplied.trim().toByteArray(StandardCharsets.UTF_8)
+        return MessageDigest.isEqual(expectedBytes, actualBytes)
+    }
+
+    private fun writeResponse(
+        out: OutputStream,
+        code: Int,
+        reason: String,
+        contentType: String,
+        body: String
+    ) {
+        val bytes = body.toByteArray(StandardCharsets.UTF_8)
+        val header = buildString {
+            append("HTTP/1.1 ").append(code).append(' ').append(reason).append("\r\n")
+            append("Content-Type: ").append(contentType).append("\r\n")
+            append("Content-Length: ").append(bytes.size).append("\r\n")
+            append("Cache-Control: no-store\r\n")
+            append("X-Content-Type-Options: nosniff\r\n")
+            append("X-Frame-Options: DENY\r\n")
+            append("Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'self'\r\n")
+            append("Connection: close\r\n\r\n")
+        }
+        out.write(header.toByteArray(StandardCharsets.ISO_8859_1))
+        if (bytes.isNotEmpty()) out.write(bytes)
+        out.flush()
+    }
+
+    companion object {
+        private const val MAX_HEADER_BYTES = 8192
+        private const val MAX_BODY_BYTES = 16384
+        private const val TOKEN_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+        private const val TOKEN_LENGTH = 12
+
+        fun generateToken(): String {
+            val rng = SecureRandom()
+            return buildString(TOKEN_LENGTH) {
+                repeat(TOKEN_LENGTH) { append(TOKEN_ALPHABET[rng.nextInt(TOKEN_ALPHABET.length)]) }
+            }
+        }
+
+        fun detectLanAddresses(): List<String> {
+            val preferred = ArrayList<String>()
+            val others = ArrayList<String>()
+            try {
+                val interfaces = NetworkInterface.getNetworkInterfaces() ?: return emptyList()
+                while (interfaces.hasMoreElements()) {
+                    val nif = interfaces.nextElement()
+                    if (!nif.isUp || nif.isLoopback || nif.isVirtual) continue
+                    val nName = nif.name.lowercase(Locale.ROOT)
+                    if (nName.startsWith("tun") || nName.startsWith("ppp") || nName.startsWith("docker")) continue
+                    val addrs = nif.inetAddresses
+                    while (addrs.hasMoreElements()) {
+                        val addr = addrs.nextElement()
+                        if (addr is Inet4Address && !addr.isLoopbackAddress && addr.isSiteLocalAddress) {
+                            val ip = addr.hostAddress ?: continue
+                            if (nName.startsWith("wlan") || nName.startsWith("eth") || nName.startsWith("en")) {
+                                preferred.add(ip)
+                            } else {
+                                others.add(ip)
+                            }
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+                // Ignore restricted interface queries and return whatever was collected.
+            }
+            return (preferred + others).distinct()
+        }
+
+        fun parseQuery(raw: String): Map<String, String> = parseFormEncoded(raw)
+
+        fun parseFormEncoded(raw: String): Map<String, String> {
+            if (raw.isBlank()) return emptyMap()
+            val out = LinkedHashMap<String, String>()
+            for (pair in raw.split('&')) {
+                if (pair.isEmpty()) continue
+                val eq = pair.indexOf('=')
+                val k = if (eq >= 0) pair.substring(0, eq) else pair
+                val v = if (eq >= 0) pair.substring(eq + 1) else ""
+                val dk = runCatching { URLDecoder.decode(k, "UTF-8") }.getOrDefault(k)
+                val dv = runCatching { URLDecoder.decode(v, "UTF-8") }.getOrDefault(v)
+                out[dk] = dv
+            }
+            return out
+        }
+
+        fun parsePayload(form: Map<String, String>): TransferPayload? {
+            val mode = form["mode"]?.lowercase(Locale.ROOT) ?: "xtream"
+            val name = form["name"]?.trim().orEmpty().take(120)
+            return when (mode) {
+                "m3u" -> {
+                    val url = form["m3u_url"]?.trim().orEmpty().take(1024)
+                    val epg = form["epg_url"]?.trim().orEmpty().take(1024)
+                    if (url.isEmpty()) null else TransferPayload.M3uUrl(name, url, epg)
+                }
+                else -> {
+                    val server = form["server"]?.trim().orEmpty().take(512)
+                    val user = form["username"]?.trim().orEmpty().take(256)
+                    val pass = form["password"]?.trim().orEmpty().take(256)
+                    if (server.isEmpty() || user.isEmpty() || pass.isEmpty()) null
+                    else TransferPayload.Xtream(name, server, user, pass)
+                }
+            }
+        }
+
+        private fun readUntilHeadersEnd(input: BufferedInputStream, maxBytes: Int): ByteArray? {
+            val out = ByteArrayOutputStream(512)
+            var matched = 0
+            while (out.size() < maxBytes) {
+                val b = input.read()
+                if (b < 0) return null
+                out.write(b)
+                matched = when {
+                    (matched == 0 || matched == 2) && b == '\r'.code -> matched + 1
+                    (matched == 1 || matched == 3) && b == '\n'.code -> matched + 1
+                    b == '\r'.code -> 1
+                    else -> 0
+                }
+                if (matched == 4) return out.toByteArray()
+            }
+            return null
+        }
+
+        private fun readExact(input: BufferedInputStream, length: Int): ByteArray? {
+            if (length == 0) return ByteArray(0)
+            val buf = ByteArray(length)
+            var offset = 0
+            while (offset < length) {
+                val r = input.read(buf, offset, length - offset)
+                if (r < 0) return null
+                offset += r
+            }
+            return buf
+        }
+
+        private fun escAttr(s: String): String =
+            s.replace("&", "&amp;")
+                .replace("<", "&lt;")
+                .replace(">", "&gt;")
+                .replace("\"", "&quot;")
+                .replace("'", "&#39;")
+
+        private fun pageShell(title: String, body: String): String = """<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>${escAttr(title)}</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;padding:20px;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:#090E1A;color:#F8FAFC;min-height:100vh;display:flex;align-items:center;justify-content:center}
+.card{width:100%;max-width:440px;background:#11182C;border:1px solid #232F4D;border-radius:16px;padding:24px;box-shadow:0 18px 40px rgba(0,0,0,.45)}
+h1{margin:0 0 4px;font-size:21px;color:#fff}
+.sub{margin:0 0 18px;font-size:13px;color:#94A3B8}
+.tabs{display:flex;gap:8px;margin-bottom:16px}
+.tab{flex:1;padding:10px;border-radius:8px;border:1px solid #2A385C;background:#0B1222;color:#CBD5E1;font-weight:600;font-size:13px;cursor:pointer}
+.tab.active{background:#615DFC;border-color:#615DFC;color:#fff}
+label{display:block;font-size:12px;color:#CBD5E1;margin:12px 0 5px;font-weight:600}
+input{width:100%;padding:12px;border-radius:8px;border:1px solid #2A385C;background:#0B1222;color:#fff;font-size:15px}
+input:focus{outline:none;border-color:#7C6CFF}
+.btn{width:100%;margin-top:20px;padding:14px;border:0;border-radius:8px;background:#615DFC;color:#fff;font-size:15px;font-weight:700;cursor:pointer}
+.btn:active{opacity:.9}
+.ok{color:#34D399;font-size:40px;text-align:center;margin-bottom:8px}
+.err{color:#FB7185;font-size:14px}
+.hide{display:none}
+.foot{margin-top:16px;text-align:center;font-size:11px;color:#64748B}
+</style></head><body><div class="card">$body</div></body></html>"""
+
+        private fun formHtml(token: String, fr: Boolean): String {
+            val title = "OpenStream TV"
+            val sub = if (fr) "Envoyez vos identifiants directement sur votre TV" else "Send your playlist credentials straight to your TV"
+            val lName = if (fr) "Nom de la playlist (optionnel)" else "Playlist name (optional)"
+            val lServer = if (fr) "URL du serveur" else "Server URL"
+            val lUser = if (fr) "Nom d'utilisateur" else "Username"
+            val lPass = if (fr) "Mot de passe" else "Password"
+            val lM3u = if (fr) "URL M3U / M3U8" else "M3U / M3U8 URL"
+            val lEpg = if (fr) "URL EPG (optionnel)" else "EPG URL (optional)"
+            val lSend = if (fr) "Envoyer sur la TV" else "Send to TV"
+            val foot = if (fr) "Connexion locale directe sur votre Wi-Fi · rien n'est envoyé sur Internet." else "Direct local Wi-Fi transfer · nothing leaves your network."
+            val body = """
+<h1>$title</h1>
+<p class="sub">$sub</p>
+<div class="tabs">
+  <button type="button" class="tab active" id="t-xt" onclick="setMode('xtream')">Xtream Codes</button>
+  <button type="button" class="tab" id="t-m3u" onclick="setMode('m3u')">M3U URL</button>
+</div>
+<form method="post" action="/submit">
+  <input type="hidden" name="t" value="${escAttr(token)}">
+  <input type="hidden" name="mode" id="mode" value="xtream">
+  <label for="name">$lName</label>
+  <input id="name" name="name" type="text" autocomplete="off" placeholder="IPTV Salon">
+  <div id="g-xtream">
+    <label for="server">$lServer</label>
+    <input id="server" name="server" type="url" inputmode="url" autocomplete="off" placeholder="http://server.example:8080" required>
+    <label for="username">$lUser</label>
+    <input id="username" name="username" type="text" autocomplete="off" autocapitalize="none" required>
+    <label for="password">$lPass</label>
+    <input id="password" name="password" type="password" autocomplete="off" required>
+  </div>
+  <div id="g-m3u" class="hide">
+    <label for="m3u_url">$lM3u</label>
+    <input id="m3u_url" name="m3u_url" type="url" inputmode="url" autocomplete="off" placeholder="http://server.example/playlist.m3u">
+    <label for="epg_url">$lEpg</label>
+    <input id="epg_url" name="epg_url" type="url" inputmode="url" autocomplete="off" placeholder="http://server.example/epg.xml">
+  </div>
+  <button type="submit" class="btn">$lSend</button>
+</form>
+<div class="foot">$foot</div>
+<script>
+function setMode(m){
+  document.getElementById('mode').value=m;
+  var xt=(m==='xtream');
+  document.getElementById('t-xt').className='tab'+(xt?' active':'');
+  document.getElementById('t-m3u').className='tab'+(xt?'':' active');
+  document.getElementById('g-xtream').className=xt?'':'hide';
+  document.getElementById('g-m3u').className=xt?'hide':'';
+  document.getElementById('server').required=xt;
+  document.getElementById('username').required=xt;
+  document.getElementById('password').required=xt;
+  document.getElementById('m3u_url').required=!xt;
+}
+</script>"""
+            return pageShell(title, body)
+        }
+
+        private fun successHtml(fr: Boolean): String {
+            val h = if (fr) "Identifiants envoyés !" else "Credentials sent!"
+            val p = if (fr) "La connexion démarre sur votre TV. Vous pouvez fermer cette page." else "Sign-in is starting on your TV. You can close this page now."
+            return pageShell("OpenStream TV", "<div class=\"ok\">&#10003;</div><h1>$h</h1><p class=\"sub\">$p</p>")
+        }
+
+        private fun errorHtml(fr: Boolean, msg: String): String {
+            val h = if (fr) "Erreur" else "Error"
+            return pageShell("OpenStream TV", "<h1>$h</h1><p class=\"err\">${escAttr(msg)}</p>")
+        }
+    }
+}

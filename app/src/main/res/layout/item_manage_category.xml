@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:layout_marginBottom="4dp"
+    android:background="@drawable/bg_badge"
+    android:gravity="center_vertical"
+    android:orientation="horizontal"
+    android:paddingStart="12dp"
+    android:paddingTop="6dp"
+    android:paddingEnd="8dp"
+    android:paddingBottom="6dp">
+
+    <TextView
+        android:id="@+id/catName"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:ellipsize="end"
+        android:maxLines="1"
+        android:textColor="@color/white"
+        android:textSize="13sp" />
+
+    <ImageView
+        android:id="@+id/btnMoveUp"
+        android:layout_width="34dp"
+        android:layout_height="34dp"
+        android:background="@drawable/selector_header_circle"
+        android:clickable="true"
+        android:contentDescription="@string/categories_move_up"
+        android:focusable="true"
+        android:padding="7dp"
+        android:src="@drawable/ic_arrow_up"
+        android:tint="@color/white" />
+
+    <ImageView
+        android:id="@+id/btnMoveDown"
+        android:layout_width="34dp"
+        android:layout_height="34dp"
+        android:layout_marginStart="2dp"
+        android:background="@drawable/selector_header_circle"
+        android:clickable="true"
+        android:contentDescription="@string/categories_move_down"
+        android:focusable="true"
+        android:padding="7dp"
+        android:src="@drawable/ic_arrow_down"
+        android:tint="@color/white" />
+
+    <ImageView
+        android:id="@+id/btnToggleHide"
+        android:layout_width="34dp"
+        android:layout_height="34dp"
+        android:layout_marginStart="4dp"
+        android:background="@drawable/selector_header_circle"
+        android:clickable="true"
+        android:contentDescription="@string/categories_toggle_visibility"
+        android:focusable="true"
+        android:padding="7dp"
+        android:src="@drawable/ic_eye_open"
+        android:tint="@color/primaryLight" />
+</LinearLayout>

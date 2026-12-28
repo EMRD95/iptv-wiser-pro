@@ -1,0 +1,71 @@
+package dev.openstream.tv
+
+import android.app.Application
+import android.content.Context
+import androidx.appcompat.app.AppCompatDelegate
+import androidx.core.os.LocaleListCompat
+import androidx.room.Room
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
+import dev.openstream.tv.data.db.AppDatabase
+import dev.openstream.tv.data.prefs.AppPrefs
+import dev.openstream.tv.data.repo.ContentRepository
+import dev.openstream.tv.data.repo.TmdbRepository
+import dev.openstream.tv.notifications.NotificationHelper
+import dev.openstream.tv.work.BackgroundRefresh
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+
+class AppContainer(context: Context) {
+    val prefs = AppPrefs(context)
+    val db: AppDatabase = Room.databaseBuilder(context.applicationContext, AppDatabase::class.java, "openstream.db")
+        .addMigrations(MIGRATION_1_2)
+        .build()
+    val repo = ContentRepository(context.applicationContext, db, prefs)
+    val tmdb = TmdbRepository(context.applicationContext, db, prefs)
+
+    private companion object {
+        /** v2 adds the TMDB response cache. */
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `tmdb_cache` (" +
+                        "`cacheKey` TEXT NOT NULL, `json` TEXT NOT NULL, `updatedAt` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`cacheKey`))"
+                )
+            }
+        }
+    }
+}
+
+class OpenStreamApp : Application() {
+    lateinit var container: AppContainer
+        private set
+
+    override fun onCreate() {
+        super.onCreate()
+        container = AppContainer(this)
+        applyAppLanguage()
+        NotificationHelper.ensureChannel(this)
+        try {
+            BackgroundRefresh.schedule(this)
+        } catch (e: Exception) {
+            // WorkManager may not be initialised in restricted environments.
+        }
+        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+            dev.openstream.tv.notifications.ReminderScheduler.rescheduleAll(this@OpenStreamApp)
+        }
+    }
+}
+
+fun OpenStreamApp.applyAppLanguage() {
+    val tag = container.prefs.appLanguage
+    if (tag.isNotBlank()) {
+        AppCompatDelegate.setApplicationLocales(LocaleListCompat.forLanguageTags(tag))
+    }
+}
+
+val Context.container: AppContainer
+    get() = (applicationContext as OpenStreamApp).container

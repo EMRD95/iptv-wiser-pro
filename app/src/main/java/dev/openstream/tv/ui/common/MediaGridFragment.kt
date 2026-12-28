@@ -1,0 +1,746 @@
+package dev.openstream.tv.ui.common
+
+import android.os.Bundle
+import android.util.LruCache
+import android.view.LayoutInflater
+import android.view.View
+import android.view.ViewGroup
+import android.widget.LinearLayout
+import androidx.fragment.app.Fragment
+import androidx.lifecycle.lifecycleScope
+import androidx.recyclerview.widget.ConcatAdapter
+import androidx.recyclerview.widget.GridLayoutManager
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
+import coil.load
+import dev.openstream.tv.R
+import dev.openstream.tv.container
+import dev.openstream.tv.data.db.FavoriteEntity
+import dev.openstream.tv.databinding.FragmentGridBinding
+import dev.openstream.tv.databinding.ItemCategoryListRowBinding
+import dev.openstream.tv.databinding.ItemMediaCategoryRowBinding
+import dev.openstream.tv.databinding.ViewMediaHeaderBinding
+import dev.openstream.tv.ui.Nav
+import dev.openstream.tv.ui.adapters.ChipAdapter
+import dev.openstream.tv.ui.adapters.FeaturedSliderAdapter
+import dev.openstream.tv.ui.adapters.PosterAdapter
+import dev.openstream.tv.ui.adapters.PosterItem
+import dev.openstream.tv.util.isCategoryRestricted
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/**
+ * Movies and Series browser modelled after IPTV Smarters Pro 2.1.5:
+ *  - Uses a single recycling [RecyclerView] via [ConcatAdapter] (never nested inside NestedScrollView),
+ *    so libraries with tens of thousands of titles stay fast and memory-bounded.
+ *  - In "All categories" mode, renders Smarters-style horizontal category rows loaded lazily with
+ *    `LIMIT 15` per row (and a Favorites row when present).
+ *  - Selecting any category switches to a paginated SQL vertical grid (`LIMIT 60` per page).
+ */
+open class MediaGridFragment(private val kind: String) : Fragment() {
+
+    private var _b: FragmentGridBinding? = null
+    private val b get() = _b!!
+    protected val prefs by lazy { requireContext().container.prefs }
+    protected val db by lazy { requireContext().container.db }
+    protected var profileId: Long = 0L
+
+    private var categories: List<Pair<String, String>> = emptyList()
+    private var categoryCounts: Map<String, Int> = emptyMap()
+    private var totalCount: Int = 0
+    private var favIds: Set<String> = emptySet()
+    private var selectedCategory: String = ""
+    private var searchQuery: String = ""
+    private var currentSort: String = "name"
+    private var listMode: Boolean = false
+    private var spanCount: Int = 4
+
+    private var headerAdapter: MediaHeaderAdapter? = null
+    private var categoryRowsAdapter: CategoryRowsAdapter? = null
+    private var categoryListAdapter: CategoryListAdapter? = null
+    private var posterAdapter: PosterAdapter? = null
+    private var chipAdapter: ChipAdapter? = null
+    private var sliderAdapter: FeaturedSliderAdapter? = null
+    private val rowPool = RecyclerView.RecycledViewPool()
+    private val rowCache = LruCache<String, List<PosterItem>>(40)
+
+    private var loadJob: Job? = null
+    private var backdropJob: Job? = null
+    private var currentBackdropUrl: String = ""
+    private var loadingPage = false
+    private var hasMorePages = false
+    private var nextOffset = 0
+    private var selectedCategoryTotal = 0
+    private var hasLoadedOnce = false
+    private var bodyMode = MODE_ROWS
+
+    private data class RowEntry(val categoryId: String, val title: String, val count: Int)
+
+    override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View {
+        _b = FragmentGridBinding.inflate(inflater, container, false)
+        return b.root
+    }
+
+    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        super.onViewCreated(view, savedInstanceState)
+        profileId = prefs.activeProfileId
+        currentSort = if (kind == "movie") prefs.movieSort else prefs.seriesSort
+        listMode = if (kind == "movie") prefs.movieListMode else prefs.seriesListMode
+        spanCount = computeSpanCount()
+
+        sliderAdapter = FeaturedSliderAdapter(
+            onClick = { item -> Nav.details(requireContext(), kind, item.id) },
+            onFocus = { item -> scheduleBackdrop(item.poster) }
+        )
+
+        chipAdapter = ChipAdapter(listOf(getString(R.string.filter_all)), 0) { idx ->
+            val nextCat = if (idx == 0) "" else categories.getOrNull(idx - 1)?.first ?: ""
+            selectCategory(nextCat, scrollChips = false)
+        }
+
+        headerAdapter = MediaHeaderAdapter(
+            sliderAdapter = sliderAdapter!!,
+            chipAdapter = chipAdapter!!,
+            onSearch = { openSearchDialog() },
+            onClearSearch = { clearSearch() },
+            onToggleView = { toggleListMode() },
+            onCycleSort = { cycleSort() },
+            onManageCategories = {
+                (activity as? androidx.appcompat.app.AppCompatActivity)?.let { act ->
+                    CategoryManagerDialog.show(act, db, profileId, kind)
+                }
+            }
+        )
+        headerAdapter?.setListMode(listMode)
+
+        categoryRowsAdapter = CategoryRowsAdapter(
+            pool = rowPool,
+            loadRow = { entry, onLoaded -> loadRowItems(entry, onLoaded) },
+            onMore = { entry -> selectCategory(entry.categoryId, scrollChips = true) },
+            onItemClick = { item -> Nav.details(requireContext(), kind, item.id) },
+            onItemLongClick = { item -> toggleFavorite(item) },
+            onItemFocus = { item -> scheduleBackdrop(item.poster) }
+        )
+
+        categoryListAdapter = CategoryListAdapter { entry ->
+            selectCategory(entry.categoryId, scrollChips = true)
+        }
+
+        posterAdapter = PosterAdapter(
+            onClick = { item -> Nav.details(requireContext(), kind, item.id) },
+            onLongClick = { item -> toggleFavorite(item) },
+            onFocus = { item -> scheduleBackdrop(item.poster) },
+            gridMode = true
+        )
+
+        val lm = GridLayoutManager(requireContext(), spanCount).apply {
+            spanSizeLookup = object : GridLayoutManager.SpanSizeLookup() {
+                override fun getSpanSize(position: Int): Int {
+                    if (position == 0) return spanCount
+                    return if (bodyMode == MODE_GRID) 1 else spanCount
+                }
+            }
+        }
+        b.grid.layoutManager = lm
+        b.grid.setItemViewCacheSize(6)
+        val sidePad = (16 * resources.displayMetrics.density).toInt()
+        b.grid.addItemDecoration(object : RecyclerView.ItemDecoration() {
+            override fun getItemOffsets(outRect: android.graphics.Rect, view: View, parent: RecyclerView, state: RecyclerView.State) {
+                val pos = parent.getChildAdapterPosition(view)
+                if (bodyMode != MODE_GRID || pos <= 0) return
+                val col = (pos - 1) % spanCount
+                if (col == 0) outRect.left = sidePad
+                if (col == spanCount - 1) outRect.right = sidePad
+            }
+        })
+        b.grid.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+            override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+                if (dy <= 0 || bodyMode != MODE_GRID || loadingPage || !hasMorePages) return
+                val layout = recyclerView.layoutManager as? GridLayoutManager ?: return
+                val lastVisible = layout.findLastVisibleItemPosition()
+                val total = layout.itemCount
+                if (lastVisible >= total - 18) {
+                    loadNextGridPage()
+                }
+            }
+        })
+        attachAdapter(if (listMode) MODE_LIST else MODE_ROWS)
+        headerAdapter?.setSortLabel(getString(R.string.sort_label, sortLabel(currentSort)))
+
+        observeCategories()
+    }
+
+    private fun attachAdapter(mode: Int) {
+        bodyMode = mode
+        val body: RecyclerView.Adapter<*> = when (mode) {
+            MODE_GRID -> posterAdapter!!
+            MODE_LIST -> categoryListAdapter!!
+            else -> categoryRowsAdapter!!
+        }
+        b.grid.adapter = ConcatAdapter(headerAdapter!!, body)
+    }
+
+    private fun computeSpanCount(): Int {
+        val w = resources.configuration.screenWidthDp
+        return ((w - 40) / 142).coerceAtLeast(2)
+    }
+
+    private fun scheduleBackdrop(url: String) {
+        if (_b == null || url.isBlank() || url == currentBackdropUrl) return
+        backdropJob?.cancel()
+        backdropJob = viewLifecycleOwner.lifecycleScope.launch {
+            delay(120)
+            if (_b == null || url == currentBackdropUrl) return@launch
+            currentBackdropUrl = url
+            b.backdropBg.load(url) { crossfade(true) }
+        }
+    }
+
+    private fun observeCategories() {
+        viewLifecycleOwner.lifecycleScope.launch {
+            if (kind == "movie") {
+                db.movieDao().observeCategories(profileId).collect { list ->
+                    onCategories(list.filterNot { it.hidden }.map { Triple(it.categoryId, it.name, it.restricted) })
+                }
+            } else {
+                db.seriesDao().observeCategories(profileId).collect { list ->
+                    onCategories(list.filterNot { it.hidden }.map { Triple(it.categoryId, it.name, it.restricted) })
+                }
+            }
+        }
+    }
+
+    private fun onCategories(list: List<Triple<String, String, Boolean>>) {
+        if (_b == null) return
+        val visible = !prefs.parentalEnabled || prefs.showRestrictedCategories
+        categories = list.filter { visible || !prefs.isCategoryRestricted(kind, it.first, it.third) }
+            .map { it.first to it.second }
+        val labels = ArrayList<String>(categories.size + 1)
+        labels.add(getString(R.string.filter_all))
+        categories.forEach { labels.add(it.second) }
+        var selIdx = if (selectedCategory.isEmpty()) 0 else categories.indexOfFirst { it.first == selectedCategory } + 1
+        if (selIdx <= 0 && selectedCategory.isNotEmpty() && selectedCategory != CATEGORY_FAV) {
+            selectedCategory = ""
+            selIdx = 0
+        }
+        chipAdapter?.submit(labels, selIdx.coerceAtLeast(0))
+        reload()
+    }
+
+    private fun selectCategory(catId: String, scrollChips: Boolean) {
+        if (selectedCategory == catId && searchQuery.isEmpty() && hasLoadedOnce) return
+        selectedCategory = catId
+        searchQuery = ""
+        headerAdapter?.setSearchChip("")
+        val idx = when {
+            catId.isEmpty() -> 0
+            else -> (categories.indexOfFirst { it.first == catId } + 1).coerceAtLeast(0)
+        }
+        chipAdapter?.setSelected(idx)
+        if (scrollChips) headerAdapter?.scrollChipsTo(idx)
+        b.grid.scrollToPosition(0)
+        reload()
+    }
+
+    private fun toggleListMode() {
+        listMode = !listMode
+        if (kind == "movie") prefs.movieListMode = listMode else prefs.seriesListMode = listMode
+        headerAdapter?.setListMode(listMode)
+        if (searchQuery.isNotEmpty()) {
+            searchQuery = ""
+            headerAdapter?.setSearchChip("")
+        }
+        // Always return to categories overview when switching between picture and list views.
+        selectedCategory = ""
+        chipAdapter?.setSelected(0)
+        b.grid.scrollToPosition(0)
+        reload()
+    }
+
+    private fun openSearchDialog() {
+        Dialogs.input(
+            requireContext(),
+            getString(R.string.tab_search),
+            getString(R.string.media_search_hint),
+            searchQuery
+        ) { q ->
+            searchQuery = q.trim()
+            headerAdapter?.setSearchChip(
+                if (searchQuery.isEmpty()) "" else getString(R.string.media_search_clear, searchQuery)
+            )
+            b.grid.scrollToPosition(0)
+            reload()
+        }
+    }
+
+    private fun clearSearch() {
+        if (searchQuery.isEmpty()) return
+        searchQuery = ""
+        headerAdapter?.setSearchChip("")
+        b.grid.scrollToPosition(0)
+        reload()
+    }
+
+    private fun sortOptions(): List<String> = listOf("name", "rating", "added")
+
+    private fun sortLabel(key: String): String = when (key) {
+        "rating" -> getString(R.string.sort_rating)
+        "added" -> getString(R.string.sort_added)
+        else -> getString(R.string.sort_name)
+    }
+
+    private fun cycleSort() {
+        val opts = sortOptions()
+        val next = opts[(opts.indexOf(currentSort).coerceAtLeast(0) + 1) % opts.size]
+        applySort(next)
+    }
+
+    private fun applySort(next: String) {
+        currentSort = next
+        if (kind == "movie") prefs.movieSort = next else prefs.seriesSort = next
+        rowCache.evictAll()
+        headerAdapter?.setSortLabel(getString(R.string.sort_label, sortLabel(next)))
+        reload()
+    }
+
+    fun reload() {
+        if (_b == null) return
+        loadJob?.cancel()
+        val cat = selectedCategory
+        val sort = currentSort
+        hasLoadedOnce = true
+        loadingPage = false
+        hasMorePages = false
+        nextOffset = 0
+        b.loading.visibility = View.VISIBLE
+        b.empty.visibility = View.GONE
+
+        loadJob = viewLifecycleOwner.lifecycleScope.launch {
+            val snapshot = withContext(Dispatchers.IO) {
+                val favs = db.favoriteDao().ids(profileId, kind).toSet()
+                val countsRaw = if (kind == "movie") db.movieDao().categoryCounts(profileId)
+                else db.seriesDao().categoryCounts(profileId)
+                val counts = countsRaw.associate { it.categoryId to it.cnt }
+                val total = counts.values.sum()
+                val featured = fetchFeatured(favs)
+                if (cat.isEmpty()) {
+                    Triple(favs, counts, Pair(total, featured))
+                } else {
+                    Triple(favs, counts, Pair(total, featured))
+                }
+            }
+            if (_b == null) return@launch
+            favIds = snapshot.first
+            categoryCounts = snapshot.second
+            totalCount = snapshot.third.first
+            val featured = snapshot.third.second
+
+            headerAdapter?.setListMode(listMode)
+            headerAdapter?.setFeaturedVisible(!listMode && searchQuery.isEmpty() && featured.isNotEmpty())
+            sliderAdapter?.submit(if (listMode) emptyList() else featured)
+            if (!listMode) featured.firstOrNull()?.poster?.let { scheduleBackdrop(it) }
+
+            if (searchQuery.isNotEmpty()) {
+                val q = searchQuery
+                if (bodyMode != MODE_GRID) attachAdapter(MODE_GRID)
+                val results = withContext(Dispatchers.IO) {
+                    if (kind == "movie") {
+                        db.movieDao().search(profileId, q).map { m ->
+                            PosterItem("movie", m.streamId, m.name, "", m.icon, m.rating, 0, favIds.contains(m.streamId))
+                        }
+                    } else {
+                        db.seriesDao().search(profileId, q).map { s ->
+                            PosterItem("series", s.seriesId, s.name, s.genre, s.cover, s.rating, 0, favIds.contains(s.seriesId))
+                        }
+                    }
+                }
+                if (_b == null || searchQuery != q) return@launch
+                posterAdapter?.submit(results)
+                hasMorePages = false
+                b.loading.visibility = View.GONE
+                b.empty.visibility = if (results.isEmpty()) View.VISIBLE else View.GONE
+                headerAdapter?.setCountText(formatCount(results.size))
+            } else if (cat.isEmpty()) {
+                val targetMode = if (listMode) MODE_LIST else MODE_ROWS
+                if (bodyMode != targetMode) attachAdapter(targetMode)
+                val rows = ArrayList<RowEntry>()
+                if (favIds.isNotEmpty()) {
+                    rows.add(RowEntry(CATEGORY_FAV, getString(R.string.category_favorites), favIds.size))
+                }
+                categories.forEach { (id, name) ->
+                    val cnt = categoryCounts[id] ?: 0
+                    if (cnt > 0) rows.add(RowEntry(id, name, cnt))
+                }
+                if (rows.isEmpty() && totalCount > 0) {
+                    rows.add(RowEntry(CATEGORY_UNCATEGORIZED, getString(R.string.filter_all), totalCount))
+                }
+                if (listMode) {
+                    categoryListAdapter?.submit(rows)
+                } else {
+                    categoryRowsAdapter?.submit(rows, sort)
+                }
+                b.loading.visibility = View.GONE
+                b.empty.visibility = if (rows.isEmpty() && totalCount == 0) View.VISIBLE else View.GONE
+                headerAdapter?.setCountText(formatCount(totalCount))
+            } else {
+                if (bodyMode != MODE_GRID) attachAdapter(MODE_GRID)
+                posterAdapter?.submit(emptyList())
+                selectedCategoryTotal = if (cat == CATEGORY_FAV) favIds.size else withContext(Dispatchers.IO) {
+                    if (kind == "movie") db.movieDao().countInCategory(profileId, if (cat == CATEGORY_UNCATEGORIZED) "" else cat)
+                    else db.seriesDao().countInCategory(profileId, if (cat == CATEGORY_UNCATEGORIZED) "" else cat)
+                }
+                headerAdapter?.setCountText(formatCount(selectedCategoryTotal))
+                hasMorePages = selectedCategoryTotal > 0
+                loadNextGridPage(initial = true)
+            }
+        }
+    }
+
+    private fun loadNextGridPage(initial: Boolean = false) {
+        if (loadingPage || (!hasMorePages && !initial)) return
+        val cat = selectedCategory
+        val sort = currentSort
+        val offset = nextOffset
+        loadingPage = true
+        viewLifecycleOwner.lifecycleScope.launch {
+            val page = withContext(Dispatchers.IO) {
+                if (cat == CATEGORY_FAV) {
+                    fetchFavoriteItems(favIds, PAGE_SIZE, offset)
+                } else {
+                    val sqlCat = if (cat == CATEGORY_UNCATEGORIZED) "" else cat
+                    fetchPage(sqlCat, sort, PAGE_SIZE, offset, favIds)
+                }
+            }
+            loadingPage = false
+            if (_b == null || selectedCategory != cat || currentSort != sort) return@launch
+            if (initial) {
+                posterAdapter?.submit(page)
+                b.loading.visibility = View.GONE
+                b.empty.visibility = if (page.isEmpty()) View.VISIBLE else View.GONE
+            } else {
+                posterAdapter?.append(page)
+            }
+            nextOffset += page.size
+            hasMorePages = page.size >= PAGE_SIZE && nextOffset < selectedCategoryTotal
+        }
+    }
+
+    private fun loadRowItems(entry: RowEntry, onLoaded: (List<PosterItem>) -> Unit) {
+        val sort = currentSort
+        val key = "$profileId:$sort:${entry.categoryId}"
+        val cached = rowCache.get(key)
+        if (cached != null) {
+            onLoaded(cached)
+            return
+        }
+        viewLifecycleOwner.lifecycleScope.launch {
+            val items = withContext(Dispatchers.IO) {
+                when (entry.categoryId) {
+                    CATEGORY_FAV -> fetchFavoriteItems(favIds, ROW_LIMIT, 0)
+                    CATEGORY_UNCATEGORIZED -> fetchPage("", sort, ROW_LIMIT, 0, favIds)
+                    else -> fetchPage(entry.categoryId, sort, ROW_LIMIT, 0, favIds)
+                }
+            }
+            if (_b == null || currentSort != sort) return@launch
+            rowCache.put(key, items)
+            onLoaded(items)
+        }
+    }
+
+    private suspend fun fetchFeatured(favs: Set<String>): List<PosterItem> {
+        return if (kind == "movie") {
+            db.movieDao().topFeatured(profileId, 8).map { m ->
+                PosterItem("movie", m.streamId, m.name, "", m.icon, m.rating, 0, favs.contains(m.streamId))
+            }
+        } else {
+            db.seriesDao().topFeatured(profileId, 8).map { s ->
+                PosterItem("series", s.seriesId, s.name, s.plot.ifBlank { s.genre }, s.backdrop.ifBlank { s.cover }, s.rating, 0, favs.contains(s.seriesId))
+            }
+        }
+    }
+
+    private suspend fun fetchPage(categoryId: String, sort: String, limit: Int, offset: Int, favs: Set<String>): List<PosterItem> {
+        return if (kind == "movie") {
+            val list = when (sort) {
+                "rating" -> db.movieDao().pageByRating(profileId, categoryId, limit, offset)
+                "added" -> db.movieDao().pageByAdded(profileId, categoryId, limit, offset)
+                else -> db.movieDao().pageByName(profileId, categoryId, limit, offset)
+            }
+            list.map { m ->
+                PosterItem("movie", m.streamId, m.name, "", m.icon, m.rating, 0, favs.contains(m.streamId))
+            }
+        } else {
+            val list = when (sort) {
+                "rating" -> db.seriesDao().pageByRating(profileId, categoryId, limit, offset)
+                "added" -> db.seriesDao().pageByAdded(profileId, categoryId, limit, offset)
+                else -> db.seriesDao().pageByName(profileId, categoryId, limit, offset)
+            }
+            list.map { s ->
+                PosterItem("series", s.seriesId, s.name, s.genre, s.cover, s.rating, 0, favs.contains(s.seriesId))
+            }
+        }
+    }
+
+    private suspend fun fetchFavoriteItems(favs: Set<String>, limit: Int, offset: Int): List<PosterItem> {
+        val ids = favs.toList().drop(offset).take(limit)
+        if (ids.isEmpty()) return emptyList()
+        return if (kind == "movie") {
+            ids.mapNotNull { id -> db.movieDao().byStreamId(profileId, id) }.map { m ->
+                PosterItem("movie", m.streamId, m.name, "", m.icon, m.rating, 0, true)
+            }
+        } else {
+            ids.mapNotNull { id -> db.seriesDao().bySeriesId(profileId, id) }.map { s ->
+                PosterItem("series", s.seriesId, s.name, s.genre, s.cover, s.rating, 0, true)
+            }
+        }
+    }
+
+    private fun formatCount(n: Int): String =
+        if (kind == "movie") getString(R.string.movies_count, n) else getString(R.string.series_count, n)
+
+    private fun toggleFavorite(item: PosterItem) {
+        viewLifecycleOwner.lifecycleScope.launch {
+            val exists = db.favoriteDao().isFavorite(profileId, kind, item.id) > 0
+            if (exists) {
+                db.favoriteDao().delete(profileId, kind, item.id)
+                ToastHelper.show(requireContext(), getString(R.string.removed_from_favorites))
+            } else {
+                db.favoriteDao().insert(
+                    FavoriteEntity(profileId = profileId, kind = kind, streamId = item.id, name = item.title, icon = item.poster)
+                )
+                ToastHelper.show(requireContext(), getString(R.string.added_to_favorites))
+            }
+            rowCache.evictAll()
+            reload()
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (_b != null && hasLoadedOnce) {
+            val active = prefs.activeProfileId
+            if (active != profileId) {
+                profileId = active
+                rowCache.evictAll()
+                reload()
+            } else {
+                viewLifecycleOwner.lifecycleScope.launch {
+                    val latestFavs = withContext(Dispatchers.IO) { db.favoriteDao().ids(profileId, kind).toSet() }
+                    if (latestFavs != favIds) {
+                        rowCache.evictAll()
+                        reload()
+                    }
+                }
+            }
+        }
+    }
+
+    override fun onDestroyView() {
+        loadJob?.cancel()
+        backdropJob?.cancel()
+        super.onDestroyView()
+        _b = null
+    }
+
+    // -----------------------------------------------------------------------
+    // Single-item header adapter (featured slider + chips + count/sort)
+    // -----------------------------------------------------------------------
+
+    private class MediaHeaderAdapter(
+        private val sliderAdapter: FeaturedSliderAdapter,
+        private val chipAdapter: ChipAdapter,
+        private val onSearch: () -> Unit,
+        private val onClearSearch: () -> Unit,
+        private val onToggleView: () -> Unit,
+        private val onCycleSort: () -> Unit,
+        private val onManageCategories: () -> Unit
+    ) : RecyclerView.Adapter<MediaHeaderAdapter.VH>() {
+
+        private var bound: ViewMediaHeaderBinding? = null
+        private var countText: String = ""
+        private var sortText: String = ""
+        private var searchChipText: String = ""
+        private var showFeatured: Boolean = false
+        private var isListMode: Boolean = false
+
+        class VH(val binding: ViewMediaHeaderBinding) : RecyclerView.ViewHolder(binding.root)
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
+            val b = ViewMediaHeaderBinding.inflate(LayoutInflater.from(parent.context), parent, false)
+            b.featuredSlider.layoutManager = LinearLayoutManager(parent.context, RecyclerView.HORIZONTAL, false)
+            b.featuredSlider.adapter = sliderAdapter
+            b.categories.layoutManager = LinearLayoutManager(parent.context, RecyclerView.HORIZONTAL, false)
+            b.categories.adapter = chipAdapter
+            b.btnMediaSearch.setOnClickListener { onSearch() }
+            b.searchClearChip.setOnClickListener { onClearSearch() }
+            b.btnToggleMediaView.setOnClickListener { onToggleView() }
+            b.btnManageCategories.setOnClickListener { onManageCategories() }
+            b.sortBtn.setOnClickListener { onCycleSort() }
+            bound = b
+            applyLayoutState(b)
+            return VH(b)
+        }
+
+        override fun getItemCount(): Int = 1
+
+        override fun onBindViewHolder(holder: VH, position: Int) {
+            bound = holder.binding
+            holder.binding.count.text = countText
+            holder.binding.sortBtn.text = sortText
+            applyLayoutState(holder.binding)
+        }
+
+        private fun applyLayoutState(b: ViewMediaHeaderBinding) {
+            val d = b.root.resources.displayMetrics.density
+            b.featuredSlider.visibility = if (showFeatured && !isListMode) View.VISIBLE else View.GONE
+            b.btnToggleMediaView.setImageResource(if (isListMode) R.drawable.ic_grid else R.drawable.ic_list)
+            b.quickActionsRail.orientation = if (isListMode) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+            val gap = (8 * d).toInt()
+            (b.btnToggleMediaView.layoutParams as? LinearLayout.LayoutParams)?.apply {
+                topMargin = if (isListMode) 0 else gap
+                marginStart = if (isListMode) gap else 0
+                b.btnToggleMediaView.layoutParams = this
+            }
+            (b.btnManageCategories.layoutParams as? LinearLayout.LayoutParams)?.apply {
+                topMargin = if (isListMode) 0 else gap
+                marginStart = if (isListMode) gap else 0
+                b.btnManageCategories.layoutParams = this
+            }
+            b.searchClearChip.text = searchChipText
+            b.searchClearChip.visibility = if (searchChipText.isNotEmpty()) View.VISIBLE else View.GONE
+        }
+
+        fun setCountText(text: String) {
+            countText = text
+            bound?.count?.text = text
+        }
+
+        fun setSortLabel(text: String) {
+            sortText = text
+            bound?.sortBtn?.text = text
+        }
+
+        fun setSearchChip(text: String) {
+            searchChipText = text
+            bound?.let { applyLayoutState(it) }
+        }
+
+        fun setListMode(listMode: Boolean) {
+            isListMode = listMode
+            bound?.let { applyLayoutState(it) }
+        }
+
+        fun setFeaturedVisible(visible: Boolean) {
+            showFeatured = visible
+            bound?.let { applyLayoutState(it) }
+        }
+
+        fun scrollChipsTo(position: Int) {
+            bound?.categories?.scrollToPosition(position)
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Text-only category list adapter (no images — ultra-fast TV browsing)
+    // -----------------------------------------------------------------------
+
+    private class CategoryListAdapter(
+        private val onClick: (RowEntry) -> Unit
+    ) : RecyclerView.Adapter<CategoryListAdapter.VH>() {
+
+        private var rows: List<RowEntry> = emptyList()
+
+        class VH(val binding: ItemCategoryListRowBinding) : RecyclerView.ViewHolder(binding.root)
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH =
+            VH(ItemCategoryListRowBinding.inflate(LayoutInflater.from(parent.context), parent, false))
+
+        override fun getItemCount(): Int = rows.size
+
+        override fun onBindViewHolder(holder: VH, position: Int) {
+            val entry = rows[position]
+            holder.binding.catRowName.text = entry.title
+            holder.binding.catRowCount.text = entry.count.toString()
+            holder.binding.root.setOnClickListener { onClick(entry) }
+        }
+
+        fun submit(list: List<RowEntry>) {
+            rows = list
+            notifyDataSetChanged()
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Smarters-style horizontal category rows adapter
+    // -----------------------------------------------------------------------
+
+    private class CategoryRowsAdapter(
+        private val pool: RecyclerView.RecycledViewPool,
+        private val loadRow: (RowEntry, (List<PosterItem>) -> Unit) -> Unit,
+        private val onMore: (RowEntry) -> Unit,
+        private val onItemClick: (PosterItem) -> Unit,
+        private val onItemLongClick: (PosterItem) -> Unit,
+        private val onItemFocus: (PosterItem) -> Unit
+    ) : RecyclerView.Adapter<CategoryRowsAdapter.VH>() {
+
+        private var rows: List<RowEntry> = emptyList()
+        private var version: Int = 0
+
+        class VH(val binding: ItemMediaCategoryRowBinding, val adapter: PosterAdapter) : RecyclerView.ViewHolder(binding.root) {
+            var boundTag: String = ""
+        }
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
+            val b = ItemMediaCategoryRowBinding.inflate(LayoutInflater.from(parent.context), parent, false)
+            val adapter = PosterAdapter(
+                onClick = onItemClick,
+                onLongClick = onItemLongClick,
+                onFocus = onItemFocus,
+                gridMode = false
+            )
+            b.rowList.layoutManager = LinearLayoutManager(parent.context, RecyclerView.HORIZONTAL, false).apply {
+                initialPrefetchItemCount = 6
+            }
+            b.rowList.setRecycledViewPool(pool)
+            b.rowList.setHasFixedSize(true)
+            b.rowList.adapter = adapter
+            return VH(b, adapter)
+        }
+
+        override fun getItemCount(): Int = rows.size
+
+        override fun onBindViewHolder(holder: VH, position: Int) {
+            val entry = rows[position]
+            val tag = "$version:${entry.categoryId}"
+            holder.boundTag = tag
+            holder.binding.rowTitle.text = entry.title
+            holder.binding.rowCount.text = entry.count.toString()
+            holder.binding.rowMore.setOnClickListener { onMore(entry) }
+            holder.adapter.submit(emptyList())
+            loadRow(entry) { items ->
+                if (holder.boundTag == tag) {
+                    holder.adapter.submit(items)
+                }
+            }
+        }
+
+        fun submit(list: List<RowEntry>, sortKey: String) {
+            rows = list
+            version = (version + 1) + sortKey.hashCode()
+            notifyDataSetChanged()
+        }
+    }
+
+    companion object {
+        private const val MODE_ROWS = 0
+        private const val MODE_LIST = 1
+        private const val MODE_GRID = 2
+        private const val PAGE_SIZE = 60
+        private const val ROW_LIMIT = 15
+        private const val CATEGORY_FAV = "__fav"
+        private const val CATEGORY_UNCATEGORIZED = "__all_uncat"
+    }
+}

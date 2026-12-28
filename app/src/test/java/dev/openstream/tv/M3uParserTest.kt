@@ -1,0 +1,133 @@
+package dev.openstream.tv
+
+import dev.openstream.tv.data.api.M3uParser
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class M3uParserTest {
+
+    @Test
+    fun parsesAttributesGroupAndName() {
+        val text = """
+            #EXTM3U
+            #EXTINF:-1 tvg-id="chan1" tvg-logo="http://logo/1.png" group-title="Sports",Channel One
+            http://example.com/live/user/pass/1.ts
+        """.trimIndent()
+        val res = M3uParser.parse(text)
+        assertEquals(1, res.entries.size)
+        val e = res.entries[0]
+        assertEquals("Channel One", e.name)
+        assertEquals("chan1", e.tvgId)
+        assertEquals("http://logo/1.png", e.logo)
+        assertEquals("Sports", e.group)
+        assertEquals("live", e.kind)
+        assertEquals("http://example.com/live/user/pass/1.ts", e.url)
+    }
+
+    @Test
+    fun handlesCommaInsideQuotedTitle() {
+        val text = "#EXTM3U\n#EXTINF:-1 tvg-name=\"A, B\" group-title=\"News\",Real, Name\nhttp://x/y.ts\n"
+        val e = M3uParser.parse(text).entries[0]
+        assertEquals("Real, Name", e.name)
+    }
+
+    @Test
+    fun detectsVodByExtensionAndPath() {
+        val text = """
+            #EXTM3U
+            #EXTINF:-1 group-title="Movies",Big Buck Bunny
+            http://example.com/movie/user/pass/123.mp4
+            #EXTINF:-1 group-title="Movies",Some MKV
+            http://example.com/files/other.mkv
+            #EXTINF:-1 group-title="Live",Channel
+            http://example.com/live/user/pass/1.m3u8
+        """.trimIndent()
+        val res = M3uParser.parse(text)
+        assertEquals(3, res.entries.size)
+        assertEquals("movie", res.entries[0].kind)
+        assertEquals("mp4", res.entries[0].containerExtension)
+        assertEquals("movie", res.entries[1].kind)
+        assertEquals("mkv", res.entries[1].containerExtension)
+        assertEquals("live", res.entries[2].kind)
+    }
+
+    @Test
+    fun detectsSeriesPath() {
+        val text = "#EXTM3U\n#EXTINF:-1 group-title=\"Shows\",Show S01E02\nhttp://example.com/series/u/p/55.mp4\n"
+        val e = M3uParser.parse(text).entries[0]
+        assertEquals("series", e.kind)
+    }
+
+    @Test
+    fun readsEpgUrlFromHeader() {
+        val text = "#EXTM3U x-tvg-url=\"http://example.com/epg.xml.gz\"\n#EXTINF:-1,Chan\nhttp://x/1.ts\n"
+        val res = M3uParser.parse(text)
+        assertEquals("http://example.com/epg.xml.gz", res.epgUrl)
+    }
+
+    @Test
+    fun readsVlcOptions() {
+        val text = """
+            #EXTM3U
+            #EXTINF:-1 group-title="G",Chan
+            #EXTVLCOPT:http-user-agent=CustomAgent/1.0
+            #EXTVLCOPT:http-referrer=http://ref.example
+            http://x/stream.ts
+        """.trimIndent()
+        val e = M3uParser.parse(text).entries[0]
+        assertEquals("CustomAgent/1.0", e.userAgent)
+        assertEquals("http://ref.example", e.referer)
+    }
+
+    @Test
+    fun handlesCrlfBomAndBlankLines() {
+        val text = "\uFEFF#EXTM3U\r\n\r\n#EXTINF:-1,Chan A\r\nhttp://x/a.ts\r\n#EXTINF:-1,Chan B\r\nhttp://x/b.ts\r\n"
+        val res = M3uParser.parse(text)
+        assertEquals(2, res.entries.size)
+        assertEquals("Chan A", res.entries[0].name)
+        assertEquals("Chan B", res.entries[1].name)
+    }
+
+    @Test
+    fun handlesExtGrpAndMissingGroupTitle() {
+        val text = "#EXTM3U\n#EXTINF:-1,Chan\n#EXTGRP:Kids\nhttp://x/c.ts\n"
+        val e = M3uParser.parse(text).entries[0]
+        assertEquals("Kids", e.group)
+    }
+
+    @Test
+    fun keepsBareUrls() {
+        val res = M3uParser.parse("#EXTM3U\nhttp://x/a.ts\n")
+        assertEquals(1, res.entries.size)
+        assertEquals("a", res.entries[0].name)
+    }
+
+    @Test
+    fun parsesSeriesEpisodeTitles() {
+        val parsed = M3uParser.parseSeriesEpisode("The Show S02E10 - Finale")
+        assertNotNull(parsed)
+        assertEquals("The Show", parsed!!.first)
+        assertEquals(2, parsed.second)
+        assertEquals(10, parsed.third)
+
+        val parsed2 = M3uParser.parseSeriesEpisode("Show 1x02")
+        assertNull(parsed2)
+
+        val parsed3 = M3uParser.parseSeriesEpisode("Documentary")
+        assertNull(parsed3)
+    }
+
+    @Test
+    fun parsesManyChannels() {
+        val sb = StringBuilder("#EXTM3U\n")
+        for (i in 1..500) {
+            sb.append("#EXTINF:-1 tvg-id=\"c$i\" group-title=\"G${i % 10}\",Channel $i\nhttp://h/live/u/p/$i.ts\n")
+        }
+        val res = M3uParser.parse(sb.toString())
+        assertEquals(500, res.entries.size)
+        assertTrue(res.entries.all { it.kind == "live" })
+    }
+}

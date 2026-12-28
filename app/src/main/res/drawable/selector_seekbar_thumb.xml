@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_focused="true">
+        <layer-list>
+            <item
+                android:width="22dp"
+                android:height="22dp"
+                android:gravity="center">
+                <shape android:shape="oval">
+                    <size
+                        android:width="22dp"
+                        android:height="22dp" />
+                    <solid android:color="#FFFFFFFF" />
+                    <stroke
+                        android:width="3dp"
+                        android:color="#FF7C6CFF" />
+                </shape>
+            </item>
+        </layer-list>
+    </item>
+    <item>
+        <layer-list>
+            <!-- Keep identical 22x22 outer bounds so SeekBar never stretches the circle into an oval. -->
+            <item
+                android:width="22dp"
+                android:height="22dp"
+                android:gravity="center">
+                <shape android:shape="oval">
+                    <solid android:color="@android:color/transparent" />
+                </shape>
+            </item>
+            <item
+                android:width="14dp"
+                android:height="14dp"
+                android:gravity="center">
+                <shape android:shape="oval">
+                    <solid android:color="#FFFFFFFF" />
+                </shape>
+            </item>
+        </layer-list>
+    </item>
+</selector>
