@@ -155,6 +155,8 @@
     <string name="player_lock">Verrouiller</string>
     <string name="player_unlock">Déverrouiller</string>
     <string name="player_locked">Commandes verrouillées.</string>
+    <string name="player_muted">Son coupé</string>
+    <string name="player_unmuted">Son réactivé</string>
     <string name="player_epg">EPG</string>
     <string name="player_no_program">Aucune information de programme.</string>
     <string name="player_error">Erreur de lecture</string>

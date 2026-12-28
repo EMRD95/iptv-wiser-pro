@@ -228,6 +228,8 @@
     <string name="player_lock">Lock</string>
     <string name="player_unlock">Unlock</string>
     <string name="player_locked">Controls locked. Press OK twice to unlock.</string>
+    <string name="player_muted">Audio muted</string>
+    <string name="player_unmuted">Audio unmuted</string>
     <string name="player_epg">EPG</string>
     <string name="player_no_program">No programme information.</string>
     <string name="player_error">Playback error</string>

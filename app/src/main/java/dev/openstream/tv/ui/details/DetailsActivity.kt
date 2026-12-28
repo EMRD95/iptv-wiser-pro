@@ -320,6 +320,14 @@ class DetailsActivity : AppCompatActivity() {
             b.resumeBtn.visibility = View.VISIBLE
             b.resumeBtn.text = getString(R.string.details_resume, Format.duration(c.positionMs))
             b.playBtn.text = getString(R.string.details_start_over)
+            val focusOnTop = currentFocus == null || currentFocus === b.playBtn
+            if (focusOnTop) {
+                b.resumeBtn.post {
+                    if (!isFinishing && b.resumeBtn.visibility == View.VISIBLE) {
+                        b.resumeBtn.requestFocus()
+                    }
+                }
+            }
         } else {
             resumeMs = 0L
             b.resumeBtn.visibility = View.GONE
@@ -332,7 +340,6 @@ class DetailsActivity : AppCompatActivity() {
         if (kind == "movie") {
             val m = movie ?: return
             Nav.playMovie(this, profileId, m, 0)
-            finish()
         } else {
             val s = series ?: return
             val c = continueEntity
@@ -342,7 +349,6 @@ class DetailsActivity : AppCompatActivity() {
             } else episodes.firstOrNull { it.episode == 1 && it.season == seasons.firstOrNull() } ?: episodes.firstOrNull()
             if (ep != null) {
                 Nav.playEpisode(this, profileId, s, ep, 0)
-                finish()
             } else ToastHelper.show(this, getString(R.string.details_series_empty))
         }
     }
@@ -352,13 +358,11 @@ class DetailsActivity : AppCompatActivity() {
         if (kind == "movie") {
             val m = movie ?: return
             Nav.playMovie(this, profileId, m, c.positionMs)
-            finish()
         } else {
             val s = series ?: return
             val ep = episodes.firstOrNull { it.episodeId == c.streamId }
             if (ep != null) {
                 Nav.playEpisode(this, profileId, s, ep, c.positionMs)
-                finish()
             }
         }
     }
@@ -368,7 +372,6 @@ class DetailsActivity : AppCompatActivity() {
         val cont = continueEntity
         val resume = if (cont != null && cont.streamId == ep.episodeId) cont.positionMs else 0L
         Nav.playEpisode(this, profileId, s, ep, resume)
-        finish()
     }
 
     private fun openTrailer() {

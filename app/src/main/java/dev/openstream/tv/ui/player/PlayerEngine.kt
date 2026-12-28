@@ -62,6 +62,8 @@ interface PlayerEngine {
     fun position(): Long
     fun duration(): Long
     fun setSpeed(speed: Float)
+    fun setMuted(muted: Boolean) {}
+    fun isMuted(): Boolean = false
     fun setAspect(mode: AspectMode)
     fun audioTracks(): List<TrackOption>
     fun subtitleTracks(): List<TrackOption>
@@ -167,6 +169,7 @@ class ExoEngine(private val playerView: PlayerView, private val context: Context
     private var player: ExoPlayer? = null
     private var audioGroups: List<Tracks.Group> = emptyList()
     private var subtitleGroups: List<Tracks.Group> = emptyList()
+    private var muted: Boolean = false
     private var speed: Float = 1f
     private var startMs: Long = 0L
     private var currentVideoAspect: Float = 0f
@@ -189,6 +192,7 @@ class ExoEngine(private val playerView: PlayerView, private val context: Context
             val item = MediaItem.Builder().setUri(url).build()
             existing.setMediaItem(item, this.startMs)
             existing.setPlaybackSpeed(speed.coerceAtLeast(0.25f))
+            existing.volume = if (muted) 0f else 1f
             existing.prepare()
             existing.playWhenReady = true
             return
@@ -261,6 +265,7 @@ class ExoEngine(private val playerView: PlayerView, private val context: Context
         val item = MediaItem.Builder().setUri(url).build()
         p.setMediaItem(item, this.startMs)
         p.setPlaybackSpeed(speed.coerceAtLeast(0.25f))
+        p.volume = if (muted) 0f else 1f
         p.prepare()
         p.playWhenReady = true
     }
@@ -296,6 +301,13 @@ class ExoEngine(private val playerView: PlayerView, private val context: Context
         this.speed = speed
         player?.setPlaybackSpeed(speed)
     }
+
+    override fun setMuted(muted: Boolean) {
+        this.muted = muted
+        player?.volume = if (muted) 0f else 1f
+    }
+
+    override fun isMuted(): Boolean = muted
 
     override fun setAspect(mode: AspectMode) {
         val resize = when (mode) {

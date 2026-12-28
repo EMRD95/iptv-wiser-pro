@@ -79,10 +79,13 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
         const val EXTRA_RANDOM_MODE = "random_mode"
         const val EXTRA_RANDOM_SCOPE_ALL = "random_scope_all"
         const val EXTRA_START_PORTRAIT = "start_portrait"
+        private const val STATE_RESUME_MS = "state_resume_ms"
+        private const val STATE_PLAY_WHEN_READY = "state_play_when_ready"
         private const val ACTION_PIP_CONTROL = "dev.openstream.tv.PIP_CONTROL"
         private const val EXTRA_PIP_CMD = "pip_cmd"
         private const val PIP_CMD_PLAY_PAUSE = 1
         private const val PIP_CMD_NEXT = 2
+        private const val CENTER_MUTE_HOLD_MS = 2_500L
 
         fun intent(
             ctx: Context,
@@ -145,6 +148,9 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
     private var directUrl: String = ""
     private var resolvedUrl: String = ""
     private var resumeMs: Long = 0L
+    private var lastKnownPosMs: Long = 0L
+    private var lastKnownDurMs: Long = 0L
+    private var restoredFromSavedState: Boolean = false
 
     private var liveChannels: List<LiveStreamEntity> = emptyList()
     private var currentChannelIndex: Int = 0
@@ -183,6 +189,9 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
     private var controlsFadingOut = false
     private var lastControlsAutoHideAtMs = 0L
     private var suppressNextCenterUp = false
+    private var centerLongPressFired = false
+    private var pendingShowControlsOnCenterUp = false
+    private var muted = false
     private var errorShown = false
     private var playWhenReady = true
     private var lastUnlockPromptAt = 0L
@@ -196,6 +205,14 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
     }
     private val hideSeekHintRunnable = Runnable {
         b.seekDeltaHint.visibility = View.GONE
+    }
+    private val centerLongPressRunnable = Runnable {
+        centerLongPressFired = true
+        pendingShowControlsOnCenterUp = false
+        suppressNextCenterUp = true
+        currentFocus?.isPressed = false
+        currentFocus?.cancelLongPress()
+        toggleMute()
     }
     private var speed: Float = 1f
     private var isLive = false
@@ -243,6 +260,15 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
         epgChannelId = intent.getStringExtra(EXTRA_EPG_CHANNEL_ID) ?: ""
         directUrl = intent.getStringExtra(EXTRA_URL) ?: ""
         resumeMs = intent.getLongExtra(EXTRA_RESUME_MS, 0L)
+        if (savedInstanceState != null) {
+            val savedPos = savedInstanceState.getLong(STATE_RESUME_MS, 0L)
+            if (savedPos > 0L) {
+                resumeMs = savedPos
+                lastKnownPosMs = savedPos
+                restoredFromSavedState = true
+            }
+            playWhenReady = savedInstanceState.getBoolean(STATE_PLAY_WHEN_READY, true)
+        }
         randomMode = intent.getBooleanExtra(EXTRA_RANDOM_MODE, false)
         randomScopeAll = intent.getBooleanExtra(EXTRA_RANDOM_SCOPE_ALL, false)
 
@@ -410,14 +436,28 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
     }
 
     private fun askResumeOrPlay(savedMs: Long) {
+        // Skip the redundant dialog when resuming explicitly (Continue Watching / Details Resume)
+        // or when restoring playback after Activity recreation.
+        if (restoredFromSavedState || resumeMs > 0L) {
+            restoredFromSavedState = false
+            startPlayback(resumeOverride = savedMs.coerceAtLeast(0L))
+            return
+        }
         if (savedMs > 60_000L) {
-            MaterialAlertDialogBuilder(this)
+            val dialog = MaterialAlertDialogBuilder(this)
                 .setTitle(R.string.resume_playback_title)
                 .setMessage(getString(R.string.details_resume, Format.duration(savedMs)))
                 .setCancelable(false)
                 .setPositiveButton(R.string.ok) { _, _ -> startPlayback(resumeOverride = savedMs) }
                 .setNegativeButton(R.string.details_start_over) { _, _ -> startPlayback(resumeOverride = 0L) }
-                .show()
+                .create()
+            dialog.setOnShowListener {
+                dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE)?.apply {
+                    isFocusable = true
+                    requestFocus()
+                }
+            }
+            dialog.show()
         } else {
             startPlayback(resumeOverride = savedMs.coerceAtLeast(0L))
         }
@@ -495,6 +535,7 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
             activeEngine.setAspect(aspectMode)
             applyAspect()
             activeEngine.setSpeed(speed)
+            activeEngine.setMuted(muted)
             activeEngine.prepare(url, ua, headers, startAt, isLive, prefs.bufferMs)
             playWhenReady = true
             updatePlayIcon()
@@ -527,13 +568,17 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
         if (touchTrackingSeekBar || System.currentTimeMillis() - lastUserSeekAtMs < 700L) return
         val pos = e.position()
         val dur = e.duration()
-        if (dur > 0) {
+        if (pos > 0L) lastKnownPosMs = pos
+        if (dur > 0L) lastKnownDurMs = dur
+        val displayPos = if (pos > 0L) pos else lastKnownPosMs
+        val displayDur = if (dur > 0L) dur else lastKnownDurMs
+        if (displayDur > 0) {
             b.seekBar.max = 1000
-            b.seekBar.progress = ((pos.toFloat() / dur.toFloat()) * 1000).toInt().coerceIn(0, 1000)
-            b.posText.text = Format.duration(pos)
-            b.durText.text = Format.duration(dur)
+            b.seekBar.progress = ((displayPos.toFloat() / displayDur.toFloat()) * 1000).toInt().coerceIn(0, 1000)
+            b.posText.text = Format.duration(displayPos)
+            b.durText.text = Format.duration(displayDur)
         } else {
-            b.posText.text = Format.duration(pos)
+            b.posText.text = Format.duration(displayPos)
             b.durText.text = "--:--"
         }
     }
@@ -826,8 +871,10 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
                 touchTrackingSeekBar = false
                 val dur = engine?.duration() ?: 0L
                 if (dur > 0 && seekBar != null) {
+                    val target = dur * seekBar.progress / 1000L
                     lastUserSeekAtMs = System.currentTimeMillis()
-                    engine?.seekTo(dur * seekBar.progress / 1000L)
+                    lastKnownPosMs = target
+                    engine?.seekTo(target)
                 }
                 seekOriginMs = -1L
                 handler.removeCallbacks(hideSeekHintRunnable)
@@ -910,11 +957,19 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
         }
     }
 
+    private fun toggleMute() {
+        muted = !muted
+        engine?.setMuted(muted)
+        ToastHelper.show(this, getString(if (muted) R.string.player_muted else R.string.player_unmuted))
+    }
+
     private fun togglePlayPause() {
         val e = engine ?: return
         if (e.isPlaying()) {
+            playWhenReady = false
             e.pause()
         } else {
+            playWhenReady = true
             e.play()
         }
         updatePlayIcon()
@@ -1603,9 +1658,13 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
 
     private fun saveProgress(forceFinished: Boolean = false) {
         if (kind == KIND_LIVE) return
-        val e = engine ?: return
-        val pos = e.position()
-        val dur = e.duration()
+        val e = engine
+        val enginePos = e?.position() ?: 0L
+        val engineDur = e?.duration() ?: 0L
+        if (enginePos > 0L) lastKnownPosMs = enginePos
+        if (engineDur > 0L) lastKnownDurMs = engineDur
+        val pos = if (enginePos > 0L) enginePos else lastKnownPosMs
+        val dur = if (engineDur > 0L) engineDur else lastKnownDurMs
         if (pos <= 1500L && !forceFinished) return
         val entity = when (kind) {
             KIND_MOVIE -> ContinueWatchingEntity(
@@ -1636,12 +1695,15 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
                 updatedAt = System.currentTimeMillis()
             )
         }
-        lifecycleScope.launch(Dispatchers.IO) {
+        val dao = db.continueDao()
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO).launch {
             val finished = forceFinished || (dur > 0 && pos >= dur - 15_000L)
-            if (finished) {
-                db.continueDao().delete(profileId, entity.kind, entity.streamId)
-            } else {
-                db.continueDao().upsert(entity)
+            runCatching {
+                if (finished) {
+                    dao.delete(profileId, entity.kind, entity.streamId)
+                } else {
+                    dao.upsert(entity)
+                }
             }
         }
     }
@@ -1673,22 +1735,38 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
             if (keyCode == KeyEvent.KEYCODE_BACK) return super.dispatchKeyEvent(event)
             return true
         }
-        // Swallow the matching ACTION_UP after opening controls with center so btnPlay is not clicked instantly.
-        if (isCenter && event.action == KeyEvent.ACTION_UP && suppressNextCenterUp) {
-            suppressNextCenterUp = false
-            return true
+        // Swallow the matching ACTION_UP after opening controls or triggering long-press mute.
+        if (isCenter && event.action == KeyEvent.ACTION_UP) {
+            handler.removeCallbacks(centerLongPressRunnable)
+            if (centerLongPressFired || suppressNextCenterUp) {
+                centerLongPressFired = false
+                suppressNextCenterUp = false
+                pendingShowControlsOnCenterUp = false
+                return true
+            }
+            if (pendingShowControlsOnCenterUp) {
+                pendingShowControlsOnCenterUp = false
+                setControlsVisible(true)
+                return true
+            }
         }
         if (event.action == KeyEvent.ACTION_DOWN) {
             when (keyCode) {
                 KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                    if (event.repeatCount > 0) return !(controlsVisible && b.btnRandom.hasFocus())
+                    centerLongPressFired = false
+                    handler.removeCallbacks(centerLongPressRunnable)
+                    if (!(controlsVisible && b.btnRandom.hasFocus())) {
+                        handler.postDelayed(centerLongPressRunnable, CENTER_MUTE_HOLD_MS)
+                    }
                     if (!controlsVisible) {
-                        suppressNextCenterUp = true
-                        setControlsVisible(true)
+                        pendingShowControlsOnCenterUp = true
                         return true
                     }
                     if (b.seekBar.hasFocus() && pendingDpadSeekMs >= 0L) {
                         handler.removeCallbacks(dpadSeekRunnable)
                         dpadSeekRunnable.run()
+                        suppressNextCenterUp = true
                         return true
                     }
                     scheduleHide()
@@ -1893,6 +1971,7 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
         seekOriginMs = -1L
         if (target >= 0L) {
             lastUserSeekAtMs = System.currentTimeMillis()
+            lastKnownPosMs = target
             engine?.seekTo(target)
         }
         handler.removeCallbacks(hideSeekHintRunnable)
@@ -2031,6 +2110,15 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
         applyAspect()
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        if (!isLive) {
+            val pos = engine?.position()?.takeIf { it > 0L } ?: lastKnownPosMs
+            if (pos > 0L) outState.putLong(STATE_RESUME_MS, pos)
+            outState.putBoolean(STATE_PLAY_WHEN_READY, playWhenReady)
+        }
+    }
+
     override fun onPause() {
         super.onPause()
         saveProgress()
@@ -2047,6 +2135,9 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
             }
         }
         handler.removeCallbacks(hideRunnable)
+        handler.removeCallbacks(centerLongPressRunnable)
+        centerLongPressFired = false
+        pendingShowControlsOnCenterUp = false
     }
 
     override fun onStop() {
@@ -2068,6 +2159,7 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
 
     override fun onDestroy() {
         handler.removeCallbacks(hideRunnable)
+        handler.removeCallbacks(centerLongPressRunnable)
         transitionFallbackRunnable?.let { handler.removeCallbacks(it) }
         playbackJob?.cancel()
         zapJob?.cancel()
