@@ -94,8 +94,7 @@ android {
     lint {
         abortOnError = false
         checkReleaseBuilds = false
-        // Translations are intentionally partial (English fallback), and the material icon
-        // paths are fine as generated.
+        // Material icon vector paths are fine as generated.
         disable += setOf(
             "MissingTranslation", "InvalidVectorPath", "NotifyDataSetChanged", "GradleDependency",
             "UseAppTint", "DiscouragedApi", "Autofill", "ContentDescription"
