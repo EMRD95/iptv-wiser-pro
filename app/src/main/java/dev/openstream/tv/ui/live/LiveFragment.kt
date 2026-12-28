@@ -143,6 +143,7 @@ class LiveFragment : Fragment() {
                     channelAdapter?.selectedStreamId = stream.streamId
                     channelAdapter?.notifyDataSetChanged()
                 } else {
+                    stopPreview()
                     Nav.playLive(
                         requireContext(),
                         profileId,
@@ -577,6 +578,7 @@ class LiveFragment : Fragment() {
                 }
             }
             if (stream != null) {
+                stopPreview()
                 Nav.playLive(
                     ctx,
                     profileId,
@@ -613,19 +615,25 @@ class LiveFragment : Fragment() {
         }
     }
 
-    override fun onPause() {
+    private fun stopPreview() {
         previewJob?.cancel()
-        previewPlayer?.pause()
+        previewJob = null
+        previewPlayer?.let {
+            it.playWhenReady = false
+            it.stop()
+            it.clearMediaItems()
+        }
+    }
+
+    override fun onPause() {
+        stopPreview()
         super.onPause()
     }
 
     override fun onDestroyView() {
         loadChannelsJob?.cancel()
-        previewJob?.cancel()
-        previewPlayer?.let {
-            it.stop()
-            it.release()
-        }
+        stopPreview()
+        previewPlayer?.release()
         previewPlayer = null
         _b?.previewPlayer?.player = null
         super.onDestroyView()
