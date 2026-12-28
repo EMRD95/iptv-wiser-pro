@@ -13,9 +13,9 @@ import java.util.concurrent.Executors
 /**
  * Option set for the mpv engine, kept pure so it can be unit-tested without the native library.
  *
- * The decode path is a three-step ladder (direct MediaCodec surface → GL + MediaCodec → software),
- * the same idea as OwnTV's player: the first profile is the zero-copy hardware path, and an error on
- * it falls back to the next one instead of failing the stream.
+ * The decode path is a three-step ladder (direct MediaCodec surface → GL + MediaCodec → software):
+ * the first profile is the zero-copy hardware path, and an error on it falls back to the next one
+ * instead of failing the stream.
  */
 object MpvOptions {
 
@@ -134,6 +134,10 @@ object MpvOptions {
             set("cache-secs", secs.coerceAtMost(5).toString())
             set("demuxer-readahead-secs", secs.coerceAtMost(3).toString())
             set("demuxer-max-bytes", DEMUXER_MAX_LIVE)
+            set("cache-pause-initial", "no")
+            set("cache-pause-wait", "0.5")
+            set("demuxer-lavf-probesize", "1048576")
+            set("demuxer-lavf-analyzeduration", "2")
         } else {
             set("cache-secs", secs.coerceAtLeast(5).toString())
             set("demuxer-readahead-secs", secs.coerceAtLeast(2).toString())
@@ -158,7 +162,7 @@ object MpvOptions {
 }
 
 /**
- * libmpv engine (FFmpeg demuxers + decoders), on the same [MPVLib] wrapper OwnTV ships.
+ * libmpv engine (FFmpeg demuxers + decoders) backed by the bundled [MPVLib] AAR.
  *
  * Covers what ExoPlayer cannot: MPEG-TS with exotic codecs, MPEG-PS, AC3/EAC3/DTS audio, catch-up
  * timeshift archives, and the many non-standard streams IPTV panels serve. The surface is a
