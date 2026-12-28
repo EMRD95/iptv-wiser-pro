@@ -102,8 +102,13 @@ class FormatTest {
         assertEquals("", Format.ratingStars("0.0"))
         assertEquals("", Format.ratingStars("0.00"))
         assertEquals("", Format.ratingStars("-1"))
+        assertEquals("", Format.ratingStars("55.0"))
+        assertEquals("", Format.ratingStars("10.1"))
+        assertEquals("", Format.ratingStars("NaN"))
+        assertEquals("", Format.ratingStars("Infinity"))
         assertEquals("", Format.ratingStars("N/A"))
         assertEquals("7.5", Format.ratingStars("7.5"))
+        assertEquals("10.0", Format.ratingStars("10"))
         assertEquals("8.0", Format.ratingStars("8"))
         assertEquals("6.3", Format.ratingStars(" 6.34 "))
     }

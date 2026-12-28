@@ -91,7 +91,7 @@ object Format {
 
     fun ratingStars(rating: String): String {
         val r = rating.trim().toDoubleOrNull() ?: return ""
-        if (r <= 0.0) return ""
+        if (!r.isFinite() || r <= 0.0 || r > 10.0) return ""
         return String.format(Locale.US, "%.1f", r)
     }
 }
