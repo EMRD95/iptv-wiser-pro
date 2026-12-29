@@ -371,6 +371,7 @@ class ExoEngine(private val playerView: PlayerView, private val context: Context
         val useLocalClearKey = clearKeyJson != null
 
         val defaultSubLang = dev.openstream.tv.data.prefs.AppPrefs(context).subtitleLanguage.trim()
+        val preferredAudio = dev.openstream.tv.util.Languages.preferredAudioLanguages(context)
         val existing = player
         if (existing != null &&
             lastUserAgent == userAgent &&
@@ -381,7 +382,7 @@ class ExoEngine(private val playerView: PlayerView, private val context: Context
         ) {
             audioGroups = emptyList()
             subtitleGroups = emptyList()
-            applyDefaultSubtitleSelection(existing, defaultSubLang)
+            applyDefaultTrackSelection(existing, defaultSubLang, preferredAudio)
             val item = buildMediaItem(url, headers, drmScheme, drmKey, manifestType, useLocalClearKey)
             existing.setMediaItem(item, this.startMs)
             existing.setPlaybackSpeed(speed.coerceAtLeast(0.25f))
@@ -467,7 +468,7 @@ class ExoEngine(private val playerView: PlayerView, private val context: Context
                 }
             }
         })
-        applyDefaultSubtitleSelection(p, defaultSubLang)
+        applyDefaultTrackSelection(p, defaultSubLang, preferredAudio)
         val item = buildMediaItem(url, headers, drmScheme, drmKey, manifestType, useLocalClearKey)
         p.setMediaItem(item, this.startMs)
         p.setPlaybackSpeed(speed.coerceAtLeast(0.25f))
@@ -476,8 +477,13 @@ class ExoEngine(private val playerView: PlayerView, private val context: Context
         p.playWhenReady = true
     }
 
-    private fun applyDefaultSubtitleSelection(p: ExoPlayer, defaultSubLang: String) {
-        val builder = p.trackSelectionParameters.buildUpon().clearOverridesOfType(C.TRACK_TYPE_TEXT)
+    private fun applyDefaultTrackSelection(p: ExoPlayer, defaultSubLang: String, preferredAudio: List<String>) {
+        val builder = p.trackSelectionParameters.buildUpon()
+            .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+            .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+        if (preferredAudio.isNotEmpty()) {
+            builder.setPreferredAudioLanguages(*preferredAudio.toTypedArray())
+        }
         if (defaultSubLang.isBlank()) {
             builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
                 .setPreferredTextLanguage(null)

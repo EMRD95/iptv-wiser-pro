@@ -58,7 +58,8 @@ object MpvOptions {
         val caFile: String? = null,
         val subtitleLang: String = "",
         val subtitleSizeSp: Int = 16,
-        val isTv: Boolean = false
+        val isTv: Boolean = false,
+        val audioLang: String = ""
     )
 
     private val BITMAP_SUB_CODECS = setOf(
@@ -125,6 +126,8 @@ object MpvOptions {
         set("sub-auto", "fuzzy")
         set("sub-fonts-dir", "/system/fonts")
         set("sub-font-size", subtitleFontSizeForMpv(req.subtitleSizeSp, req.isTv).toString())
+        val alang = req.audioLang.trim()
+        if (alang.isNotEmpty()) set("alang", alang)
         val lang = req.subtitleLang.trim()
         if (lang.isNotEmpty()) {
             set("slang", lang)
@@ -205,7 +208,8 @@ class MpvEngine(private val surfaceView: SurfaceView, private val context: Conte
         val caFile: String?,
         val subtitleLang: String,
         val subtitleSizeSp: Int,
-        val isTv: Boolean
+        val isTv: Boolean,
+        val audioLang: String
     )
 
     companion object {
@@ -257,7 +261,8 @@ class MpvEngine(private val surfaceView: SurfaceView, private val context: Conte
                 prev.caFile == next.caFile &&
                 prev.subtitleLang == next.subtitleLang &&
                 prev.subtitleSizeSp == next.subtitleSizeSp &&
-                prev.isTv == next.isTv
+                prev.isTv == next.isTv &&
+                prev.audioLang == next.audioLang
         }
     }
 
@@ -396,7 +401,8 @@ class MpvEngine(private val surfaceView: SurfaceView, private val context: Conte
             caFile = caFile,
             subtitleLang = appPrefs.subtitleLanguage,
             subtitleSizeSp = appPrefs.subtitleSizeSp,
-            isTv = isTv
+            isTv = isTv,
+            audioLang = dev.openstream.tv.util.Languages.preferredAudioLanguages(context).joinToString(",")
         )
         request = nextRequest
 
@@ -406,6 +412,7 @@ class MpvEngine(private val surfaceView: SurfaceView, private val context: Conte
             isSwitching = true
             runCatching { existing.setPropertyString("stream-lavf-o", MpvOptions.streamLavfOptions(nextRequest.url)) }
             runCatching { existing.setPropertyDouble("sub-delay", 0.0) }
+            runCatching { existing.setPropertyString("aid", "auto") }
             runCatching { existing.setPropertyString("sid", if (nextRequest.subtitleLang.isBlank()) "no" else "auto") }
             runCatching { existing.setPropertyBoolean("pause", false) }
             runCatching { existing.setPropertyDouble("speed", speed.coerceAtLeast(0.25f).toDouble()) }
@@ -697,7 +704,8 @@ class MpvEngine(private val surfaceView: SurfaceView, private val context: Conte
             req.caFile,
             req.subtitleLang,
             req.subtitleSizeSp,
-            req.isTv
+            req.isTv,
+            req.audioLang
         )
         applyAspect()
         if (surfaceReady) {
