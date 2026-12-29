@@ -243,10 +243,12 @@ object DrmHelper {
         val m = manifestType.trim().lowercase()
         if (m == "mpd" || m == "dash") return "mpd"
         if (m == "hls" || m == "m3u8") return "hls"
+        if (m == "ism" || m == "isml" || m == "ss" || m == "smoothstreaming") return "ss"
         val path = url.substringBefore('?').substringBefore('#').lowercase()
         return when {
-            path.endsWith(".mpd") -> "mpd"
-            path.endsWith(".m3u8") -> "hls"
+            path.endsWith(".mpd") || path.contains("format=mpd") -> "mpd"
+            path.endsWith(".m3u8") || path.contains("format=m3u8") -> "hls"
+            path.endsWith(".ism/manifest") || path.endsWith(".isml/manifest") || path.endsWith(".ism") || path.endsWith(".isml") -> "ss"
             else -> ""
         }
     }
@@ -326,6 +328,7 @@ class ExoEngine(private val playerView: PlayerView, private val context: Context
         when (DrmHelper.resolveMimeHint(url, manifestType)) {
             "mpd" -> builder.setMimeType(MimeTypes.APPLICATION_MPD)
             "hls" -> builder.setMimeType(MimeTypes.APPLICATION_M3U8)
+            "ss" -> builder.setMimeType(MimeTypes.APPLICATION_SS)
         }
         if (!useLocalClearKey && drmScheme.isNotEmpty() && drmKey.isNotBlank()) {
             val uuid = when (drmScheme) {

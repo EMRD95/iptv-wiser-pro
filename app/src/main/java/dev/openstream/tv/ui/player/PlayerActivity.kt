@@ -557,10 +557,11 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
             val drmType = liveMeta?.drmType ?: ""
             val drmKey = liveMeta?.drmKey ?: ""
             val manifestType = liveMeta?.manifestType ?: ""
-            val requiresExoDrm = DrmHelper.normalizeScheme(drmType, drmKey).isNotBlank() && drmKey.isNotBlank()
+            val requiresExo = (DrmHelper.normalizeScheme(drmType, drmKey).isNotBlank() && drmKey.isNotBlank()) ||
+                DrmHelper.resolveMimeHint(url, manifestType) == "ss"
             val startAt = (resumeOverride ?: 0L).coerceAtLeast(0L)
 
-            val engineName = if (requiresExoDrm) {
+            val engineName = if (requiresExo) {
                 "exo"
             } else when (kind) {
                 KIND_LIVE -> prefs.playerLive

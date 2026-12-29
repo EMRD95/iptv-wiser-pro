@@ -186,6 +186,10 @@ class M3uParserTest {
         assertEquals("mpd", helper.resolveMimeHint("https://host/stream?id=1", "mpd"))
         assertEquals("mpd", helper.resolveMimeHint("https://host/live/ch1.mpd?token=abc", ""))
         assertEquals("hls", helper.resolveMimeHint("https://host/live/ch1.m3u8", ""))
+        assertEquals("ss", helper.resolveMimeHint("https://host/live/ch1.ism/Manifest", ""))
+        assertEquals("ss", helper.resolveMimeHint("https://host/live/ch1", "ism"))
+        assertEquals("hls", helper.resolveMimeHint("https://host/live/ch1.isml/manifest(format=m3u8)", ""))
+        assertEquals("mpd", helper.resolveMimeHint("https://host/live/ch1.isml/manifest(format=mpd-time-csf)", ""))
         assertEquals("", helper.resolveMimeHint("https://host/live/ch1.ts", ""))
     }
 
