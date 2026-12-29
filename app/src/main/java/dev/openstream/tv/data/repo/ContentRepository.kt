@@ -863,11 +863,14 @@ class ContentRepository(
         db.liveDao().insertCategories(liveCats)
         prefs.saveCategoryDefaultOrder(profile.id, "live", liveCats.map { it.categoryId })
         val liveStreams = ArrayList<LiveStreamEntity>(liveEntries.size)
+        val seenLiveIds = HashSet<String>(liveEntries.size)
         liveEntries.forEachIndexed { i, e ->
+            val baseId = "m3u:${e.url.hashCode()}"
+            val uniqueId = if (seenLiveIds.add(baseId)) baseId else "${baseId}_$i"
             liveStreams.add(
                 LiveStreamEntity(
                     profileId = profile.id,
-                    streamId = "m3u:${e.url.hashCode()}",
+                    streamId = uniqueId,
                     name = e.name,
                     icon = e.logo,
                     epgChannelId = e.tvgId,
