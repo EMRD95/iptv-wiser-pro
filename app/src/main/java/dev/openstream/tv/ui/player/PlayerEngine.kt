@@ -370,6 +370,7 @@ class ExoEngine(private val playerView: PlayerView, private val context: Context
         val clearKeyJson = if (drmScheme == "clearkey") DrmHelper.buildClearKeyJson(drmKey) else null
         val useLocalClearKey = clearKeyJson != null
 
+        val defaultSubLang = dev.openstream.tv.data.prefs.AppPrefs(context).subtitleLanguage.trim()
         val existing = player
         if (existing != null &&
             lastUserAgent == userAgent &&
@@ -380,6 +381,7 @@ class ExoEngine(private val playerView: PlayerView, private val context: Context
         ) {
             audioGroups = emptyList()
             subtitleGroups = emptyList()
+            applyDefaultSubtitleSelection(existing, defaultSubLang)
             val item = buildMediaItem(url, headers, drmScheme, drmKey, manifestType, useLocalClearKey)
             existing.setMediaItem(item, this.startMs)
             existing.setPlaybackSpeed(speed.coerceAtLeast(0.25f))
@@ -465,12 +467,25 @@ class ExoEngine(private val playerView: PlayerView, private val context: Context
                 }
             }
         })
+        applyDefaultSubtitleSelection(p, defaultSubLang)
         val item = buildMediaItem(url, headers, drmScheme, drmKey, manifestType, useLocalClearKey)
         p.setMediaItem(item, this.startMs)
         p.setPlaybackSpeed(speed.coerceAtLeast(0.25f))
         p.volume = if (muted) 0f else 1f
         p.prepare()
         p.playWhenReady = true
+    }
+
+    private fun applyDefaultSubtitleSelection(p: ExoPlayer, defaultSubLang: String) {
+        val builder = p.trackSelectionParameters.buildUpon().clearOverridesOfType(C.TRACK_TYPE_TEXT)
+        if (defaultSubLang.isBlank()) {
+            builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                .setPreferredTextLanguage(null)
+        } else {
+            builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                .setPreferredTextLanguage(defaultSubLang)
+        }
+        p.trackSelectionParameters = builder.build()
     }
 
     private fun rebuildGroups(p: ExoPlayer) {
