@@ -13,15 +13,15 @@ class AppPrefs(context: Context) {
         set(v) = sp.edit().putLong(KEY_ACTIVE_PROFILE, v).apply()
 
     var playerLive: String
-        get() = sp.getString("player_live", "mpv") ?: "mpv"
+        get() = sp.getString("player_live", "auto") ?: "auto"
         set(v) = sp.edit().putString("player_live", v).apply()
 
     var playerMovies: String
-        get() = sp.getString("player_movies", "mpv") ?: "mpv"
+        get() = sp.getString("player_movies", "auto") ?: "auto"
         set(v) = sp.edit().putString("player_movies", v).apply()
 
     var playerSeries: String
-        get() = sp.getString("player_series", "mpv") ?: "mpv"
+        get() = sp.getString("player_series", "auto") ?: "auto"
         set(v) = sp.edit().putString("player_series", v).apply()
 
     /** Verify TLS certificates in the mpv engine (off by default: IPTV panels often use self-signed certs). */

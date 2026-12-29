@@ -97,9 +97,9 @@ object SettingsBackup {
         fun intVal(key: String, apply: (Int) -> Unit) {
             if (s.has(key) && !s.isNull(key)) { apply(s.optInt(key)); count++ }
         }
-        str("player_live") { if (it == "mpv" || it == "exo") prefs.playerLive = it }
-        str("player_movies") { if (it == "mpv" || it == "exo") prefs.playerMovies = it }
-        str("player_series") { if (it == "mpv" || it == "exo") prefs.playerSeries = it }
+        str("player_live") { if (it == "auto" || it == "mpv" || it == "exo") prefs.playerLive = it }
+        str("player_movies") { if (it == "auto" || it == "mpv" || it == "exo") prefs.playerMovies = it }
+        str("player_series") { if (it == "auto" || it == "mpv" || it == "exo") prefs.playerSeries = it }
         intVal("buffer_ms") { prefs.bufferMs = it }
         str("aspect_ratio") { prefs.aspectRatio = it }
         intVal("subtitle_size_sp") { prefs.subtitleSizeSp = it }

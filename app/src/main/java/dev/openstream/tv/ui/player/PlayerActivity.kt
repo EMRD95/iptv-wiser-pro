@@ -557,17 +557,21 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
             val drmType = liveMeta?.drmType ?: ""
             val drmKey = liveMeta?.drmKey ?: ""
             val manifestType = liveMeta?.manifestType ?: ""
-            val requiresExo = (DrmHelper.normalizeScheme(drmType, drmKey).isNotBlank() && drmKey.isNotBlank()) ||
-                DrmHelper.resolveMimeHint(url, manifestType) == "ss"
-            val startAt = (resumeOverride ?: 0L).coerceAtLeast(0L)
-
-            val engineName = if (requiresExo) {
-                "exo"
-            } else when (kind) {
+            val enginePref = when (kind) {
                 KIND_LIVE -> prefs.playerLive
                 KIND_MOVIE -> prefs.playerMovies
                 else -> prefs.playerSeries
             }
+            val mpvAvailable = android.os.Build.VERSION.SDK_INT >= 26
+            val startAt = (resumeOverride ?: 0L).coerceAtLeast(0L)
+            val engineName = EngineSelector.resolve(
+                preference = enginePref,
+                url = url,
+                drmType = drmType,
+                drmKey = drmKey,
+                manifestType = manifestType,
+                mpvAvailable = mpvAvailable
+            )
             // Reuse the running engine when zapping within the same engine (avoids Surface/libmpv teardown races).
             val reusable = engine?.takeIf { !forceRecreate && it.name == engineName }
             val activeEngine = if (reusable != null) {
@@ -1842,13 +1846,11 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
     }
 
     private fun switchEngine() {
-        val current = when (kind) {
-            KIND_LIVE -> prefs.playerLive
-            KIND_MOVIE -> prefs.playerMovies
-            else -> prefs.playerSeries
+        val next = if (engine?.name == EngineSelector.MODE_MPV) {
+            EngineSelector.MODE_EXO
+        } else {
+            EngineSelector.MODE_MPV
         }
-        val engines = EngineFactory.ENGINES
-        val next = engines[(engines.indexOf(current).coerceAtLeast(0) + 1) % engines.size]
         when (kind) {
             KIND_LIVE -> prefs.playerLive = next
             KIND_MOVIE -> prefs.playerMovies = next

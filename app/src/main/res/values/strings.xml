@@ -239,6 +239,7 @@
     <string name="player_next">Next</string>
     <string name="player_prev">Previous</string>
     <string name="player_loading">Buffering…</string>
+    <string name="player_engine_auto">Auto (recommended)</string>
     <string name="player_engine_exo">ExoPlayer (Media3)</string>
     <string name="player_engine_mpv">mpv (FFmpeg)</string>
     <string name="player_parental_locked">This channel is locked by parental control.</string>

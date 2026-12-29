@@ -614,6 +614,38 @@ class ExoEngine(private val playerView: PlayerView, private val context: Context
 // Factory
 // ---------------------------------------------------------------------------
 
+object EngineSelector {
+    const val MODE_AUTO = "auto"
+    const val MODE_MPV = "mpv"
+    const val MODE_EXO = "exo"
+
+    /**
+     * Resolves the concrete playback engine ("mpv" or "exo").
+     * - "mpv" and "exo" are strict user pins (never silently overridden).
+     * - "auto" picks ExoPlayer for DRM, SmoothStreaming (.ism/.isml), and DASH (.mpd),
+     *   and libmpv for everything else (MPEG-TS, HLS, MP4, MKV, AC3/EAC3/DTS/MP2, DVB/PGS subs).
+     */
+    fun resolve(
+        preference: String,
+        url: String,
+        drmType: String = "",
+        drmKey: String = "",
+        manifestType: String = "",
+        mpvAvailable: Boolean = true
+    ): String {
+        if (!mpvAvailable) return MODE_EXO
+        return when (preference) {
+            MODE_MPV -> MODE_MPV
+            MODE_EXO -> MODE_EXO
+            else -> {
+                val hasDrm = DrmHelper.normalizeScheme(drmType, drmKey).isNotBlank() && drmKey.isNotBlank()
+                val mimeHint = DrmHelper.resolveMimeHint(url, manifestType)
+                if (hasDrm || mimeHint == "ss" || mimeHint == "mpd") MODE_EXO else MODE_MPV
+            }
+        }
+    }
+}
+
 object EngineFactory {
     /** Engines in the order the in-player "switch engine" button cycles through them. */
     val ENGINES: List<String> = listOf("mpv", "exo")

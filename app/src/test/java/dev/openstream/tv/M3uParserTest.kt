@@ -194,6 +194,26 @@ class M3uParserTest {
     }
 
     @Test
+    fun engineSelectorRespectsPinsAndAutoRoutesByFormat() {
+        val sel = dev.openstream.tv.ui.player.EngineSelector
+        // Auto routes DRM, SmoothStreaming, and DASH to ExoPlayer; everything else to mpv.
+        assertEquals("exo", sel.resolve("auto", "https://host/live.mpd", "org.w3.clearkey", "0011:2233", "mpd"))
+        assertEquals("exo", sel.resolve("auto", "https://host/live.ism/Manifest"))
+        assertEquals("exo", sel.resolve("auto", "https://host/live.mpd"))
+        assertEquals("mpv", sel.resolve("auto", "https://host/live.isml/manifest(format=m3u8)"))
+        assertEquals("mpv", sel.resolve("auto", "https://host/live.m3u8"))
+        assertEquals("mpv", sel.resolve("auto", "https://host/live/12345.ts"))
+        assertEquals("mpv", sel.resolve("auto", "https://host/movie/abc.mkv"))
+
+        // Explicit user pins are never silently overridden (when mpv is available).
+        assertEquals("mpv", sel.resolve("mpv", "https://host/live.mpd", "org.w3.clearkey", "0011:2233", "mpd"))
+        assertEquals("exo", sel.resolve("exo", "https://host/live/12345.ts"))
+
+        // Devices without libmpv (< API 26) always use ExoPlayer.
+        assertEquals("exo", sel.resolve("mpv", "https://host/live/12345.ts", mpvAvailable = false))
+    }
+
+    @Test
     fun parsesManyChannels() {
         val sb = StringBuilder("#EXTM3U\n")
         for (i in 1..500) {
