@@ -326,6 +326,9 @@ interface LiveDao {
     @Query("SELECT * FROM live_streams WHERE profileId = :profileId ORDER BY id ASC LIMIT 1 OFFSET :offset")
     suspend fun streamAtOffset(profileId: Long, offset: Int): LiveStreamEntity?
 
+    @Query("SELECT COUNT(*) FROM live_streams WHERE profileId = :profileId AND id < :rowId")
+    suspend fun streamOffset(profileId: Long, rowId: Long): Int
+
     @Query("SELECT COUNT(*) FROM live_streams WHERE profileId = :profileId")
     suspend fun count(profileId: Long): Int
 
@@ -390,6 +393,12 @@ interface LiveDao {
 
     @Query("SELECT s.* FROM live_streams s WHERE s.profileId = :profileId AND s.epgChannelId != '' ORDER BY s.id ASC LIMIT 1 OFFSET :offset")
     suspend fun streamAtOffsetWithEpgId(profileId: Long, offset: Int): LiveStreamEntity?
+
+    @Query("SELECT COUNT(*) FROM live_streams s WHERE s.profileId = :profileId AND s.id < :rowId AND s.epgChannelId != '' AND EXISTS (SELECT 1 FROM epg e WHERE e.profileId = s.profileId AND e.channelId = s.epgChannelId)")
+    suspend fun streamOffsetWithEpg(profileId: Long, rowId: Long): Int
+
+    @Query("SELECT COUNT(*) FROM live_streams s WHERE s.profileId = :profileId AND s.id < :rowId AND s.epgChannelId != ''")
+    suspend fun streamOffsetWithEpgId(profileId: Long, rowId: Long): Int
 
     @Query("SELECT s.* FROM live_streams s WHERE s.profileId = :profileId AND s.epgChannelId != '' AND EXISTS (SELECT 1 FROM epg e WHERE e.profileId = s.profileId AND e.channelId = s.epgChannelId) ORDER BY RANDOM() LIMIT 1")
     suspend fun randomStreamWithEpg(profileId: Long): LiveStreamEntity?

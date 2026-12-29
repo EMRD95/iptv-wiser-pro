@@ -398,6 +398,10 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
                     if (liveChannels.size <= 1 && allLiveCount > 1) {
                         randomScopeAll = true
                     }
+                    if (randomScopeAll && allLiveCount > 0) {
+                        lastAllOffset = dev.openstream.tv.ui.live.LiveEpgFilter.streamOffset(db, profileId, stream, epgOnly)
+                            .coerceIn(0, allLiveCount - 1)
+                    }
                     currentChannelIndex = liveChannels.indexOfFirst { it.streamId == streamId }.coerceAtLeast(0)
                     if (randomMode) seedRandomOrigin()
                     prefetchAdjacentPeeks()
@@ -1273,6 +1277,16 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
                         val nextIdx = shuffleQueue.peekNext(list.size, snapChannelIdx)
                         Triple(list.getOrNull(nextIdx)?.let { it to nextIdx }, snapPrev, allLiveCount)
                     }
+                } else if (snapScopeAll) {
+                    val epgOnly = prefs.hideLiveWithoutEpg
+                    val count = if (allLiveCount > 0) allLiveCount else dev.openstream.tv.ui.live.LiveEpgFilter.count(db, profileId, epgOnly)
+                    if (count <= 1) return@withContext Triple(null, null, count)
+                    val cur = lastAllOffset.coerceIn(0, count - 1)
+                    val nextOff = nextChannelIndex(cur, 1, count)
+                    val prevOff = nextChannelIndex(cur, -1, count)
+                    val n = dev.openstream.tv.ui.live.LiveEpgFilter.streamAtOffset(db, profileId, nextOff, epgOnly)?.let { it to nextOff }
+                    val p = dev.openstream.tv.ui.live.LiveEpgFilter.streamAtOffset(db, profileId, prevOff, epgOnly)?.let { it to prevOff }
+                    Triple(n, p, count)
                 } else {
                     val list = liveChannels
                     if (list.size <= 1) return@withContext Triple(null, null, allLiveCount)
@@ -1403,6 +1417,8 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
                             }
                             recordRandomForward(targetCh)
                         }
+                    } else if (randomScopeAll) {
+                        lastAllOffset = targetIdx
                     } else {
                         currentChannelIndex = targetIdx
                     }
@@ -1508,6 +1524,30 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
             return
         }
 
+        if (randomScopeAll && !randomMode) {
+            zapJob?.cancel()
+            zapJob = lifecycleScope.launch {
+                val (picked, offset, total) = withContext(Dispatchers.IO) {
+                    val epgOnly = prefs.hideLiveWithoutEpg
+                    val count = if (allLiveCount > 0) allLiveCount else dev.openstream.tv.ui.live.LiveEpgFilter.count(db, profileId, epgOnly)
+                    if (count <= 1) return@withContext Triple(null, lastAllOffset, count)
+                    val cur = lastAllOffset.coerceIn(0, count - 1)
+                    val nextOff = nextChannelIndex(cur, direction, count)
+                    val ch = dev.openstream.tv.ui.live.LiveEpgFilter.streamAtOffset(db, profileId, nextOff, epgOnly)
+                    Triple(ch, nextOff, count)
+                }
+                allLiveCount = total
+                if (picked != null && picked.streamId != streamId) {
+                    lastAllOffset = offset
+                    switchToChannel(picked, animate = !inPipMode, direction = direction)
+                    prefetchAdjacentPeeks()
+                } else {
+                    finishChannelTransition()
+                }
+            }
+            return
+        }
+
         if (liveChannels.isEmpty()) return
         val nextIdx = if (randomMode && liveChannels.size > 1) {
             shuffleQueue.next(liveChannels.size, currentChannelIndex)
@@ -1572,6 +1612,14 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
                 getString(R.string.player_random_scope_cat),
                 getString(R.string.player_random_scope_all_count, total)
             )
+            val curAllOffset = if (total > 0) {
+                currentLiveEntity()?.let { cur ->
+                    withContext(Dispatchers.IO) {
+                        dev.openstream.tv.ui.live.LiveEpgFilter.streamOffset(db, profileId, cur, prefs.hideLiveWithoutEpg)
+                            .coerceIn(0, total - 1)
+                    }
+                } ?: -1
+            } else -1
             Dialogs.list(this@PlayerActivity, getString(R.string.player_random_scope_title), options, if (randomScopeAll) 1 else 0) { idx ->
                 peekJob?.cancel()
                 zapJob?.cancel()
@@ -1581,7 +1629,7 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
                 allShuffleQueue.reset()
                 randomTimeline.clear()
                 randomCursor = -1
-                lastAllOffset = -1
+                lastAllOffset = if (wantAll) curAllOffset else -1
                 nextPeek = null
                 prevPeek = null
                 if (!randomMode) {
@@ -1597,9 +1645,9 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
     private fun switchToChannel(ch: LiveStreamEntity, animate: Boolean = false, direction: Int = 1) {
         if (animate && !inPipMode) {
             if (direction > 0) {
-                nextPeek = ch to if (randomMode && randomScopeAll) lastAllOffset else currentChannelIndex
+                nextPeek = ch to if (randomScopeAll) lastAllOffset else currentChannelIndex
             } else {
-                prevPeek = ch to if (randomMode && randomScopeAll) lastAllOffset else currentChannelIndex
+                prevPeek = ch to if (randomScopeAll) lastAllOffset else currentChannelIndex
             }
             commitVerticalSwipe(direction, alreadyDragging = false, commitHistory = false)
             return

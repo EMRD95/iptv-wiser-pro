@@ -174,22 +174,18 @@ class UiSmokeTest {
         waitFor { rv.adapter != null && rv.adapter!!.itemCount == 2 }
         assertEquals(2, rv.adapter!!.itemCount)
 
-        // Switching to "All" (position 0) groups channels under category headers:
-        // Header(News) + 2 News + Header(Sports) + 1 Sport = 5 rows.
+        // Switching to "All" (position 0) shows all channels flat (no category headers / sorting):
+        // 2 News + 1 Sport = 3 rows.
         val allHolder = categories.findViewHolderForAdapterPosition(0)
         assertNotNull(allHolder)
         allHolder!!.itemView.performClick()
-        waitFor { rv.adapter!!.itemCount == 5 }
-        assertEquals(5, rv.adapter!!.itemCount)
+        waitFor { rv.adapter!!.itemCount == 3 }
+        assertEquals(3, rv.adapter!!.itemCount)
 
-        // D-pad Up from the first channel card under the leading "All" header must jump to search bar.
         val chAdapter = rv.adapter as dev.openstream.tv.ui.adapters.ChannelAdapter
-        assertFalse(chAdapter.isInFirstStreamRow(0))
-        assertTrue(chAdapter.isInFirstStreamRow(1))
-        assertTrue(chAdapter.isInFirstStreamRow(2))
-        assertFalse(chAdapter.isInFirstStreamRow(3))
-        assertFalse(chAdapter.isInFirstStreamRow(4))
-        val firstChannelForUp = rv.findViewHolderForAdapterPosition(1)
+        assertFalse(chAdapter.isHeader(0))
+        assertTrue(chAdapter.isInFirstStreamRow(0))
+        val firstChannelForUp = rv.findViewHolderForAdapterPosition(0)
         assertNotNull(firstChannelForUp)
         firstChannelForUp!!.itemView.requestFocus()
         firstChannelForUp.itemView.dispatchKeyEvent(
@@ -201,9 +197,40 @@ class UiSmokeTest {
             activity.findViewById<View>(R.id.filter).hasFocus()
         )
 
+        // Verify grouped header helper remains correct for grouped lists.
+        val groupedAdapter = dev.openstream.tv.ui.adapters.ChannelAdapter({})
+        groupedAdapter.gridMode = true
+        groupedAdapter.gridSpanCount = 4
+        val s1 = LiveStreamEntity(id = 1, profileId = profileId, streamId = "s1", name = "S1", categoryId = "news")
+        val s2 = LiveStreamEntity(id = 2, profileId = profileId, streamId = "s2", name = "S2", categoryId = "sports")
+        groupedAdapter.submitRows(
+            listOf(
+                dev.openstream.tv.ui.adapters.LiveRow.Header("news", "News", 1),
+                dev.openstream.tv.ui.adapters.LiveRow.Stream(s1),
+                dev.openstream.tv.ui.adapters.LiveRow.Header("sports", "Sports", 1),
+                dev.openstream.tv.ui.adapters.LiveRow.Stream(s2)
+            )
+        )
+        assertFalse(groupedAdapter.isInFirstStreamRow(0))
+        assertTrue(groupedAdapter.isInFirstStreamRow(1))
+        assertFalse(groupedAdapter.isInFirstStreamRow(2))
+        assertFalse(groupedAdapter.isInFirstStreamRow(3))
+
+        // Verify LiveEpgFilter.streamOffset matches streamAtOffset across categories.
+        runBlocking {
+            val epgOnly = false
+            val total = dev.openstream.tv.ui.live.LiveEpgFilter.count(app.container.db, profileId, epgOnly)
+            assertEquals(3, total)
+            for (off in 0 until total) {
+                val st = dev.openstream.tv.ui.live.LiveEpgFilter.streamAtOffset(app.container.db, profileId, off, epgOnly)
+                assertNotNull(st)
+                assertEquals(off, dev.openstream.tv.ui.live.LiveEpgFilter.streamOffset(app.container.db, profileId, st!!, epgOnly))
+            }
+        }
+
         // Opening a channel directly from "All" must inherit randomScopeAll = true automatically.
         // On wide/TV layout, first tap selects preview and second tap opens PlayerActivity.
-        val firstChannel = rv.findViewHolderForAdapterPosition(1)
+        val firstChannel = rv.findViewHolderForAdapterPosition(0)
         assertNotNull(firstChannel)
         firstChannel!!.itemView.performClick()
         idle()
