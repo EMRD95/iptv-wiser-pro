@@ -6,7 +6,7 @@ Opens in **~0.5 s**, loads **300,000 items in 2.44 s**, and stays **under 60 MB 
 
 [<img src="docs/badge_obtainium.png" alt="Get it on Obtainium" height="56">](https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22dev.iptvwiser.pro%22%2C%22url%22%3A%22https%3A%2F%2Fgithub.com%2FEMRD95%2Fiptv-wiser-pro%22%2C%22author%22%3A%22EMRD95%22%2C%22name%22%3A%22IPTV%20Wiser%20Pro%22%2C%22additionalSettings%22%3A%22%7B%5C%22apkFilterRegEx%5C%22%3A%5C%22-release%5C%5C%5C%5C.apk%24%5C%22%7D%22%7D)
 
-**Downloader (Android TV / Fire TV):** `arm64-v8a` [`5513127`](http://aftv.news/5513127) · `armeabi-v7a` [`6645847`](http://aftv.news/6645847) · `universal` [`2805766`](http://aftv.news/2805766)
+**Downloader (Android TV / Fire TV):** `universal` [`2805766`](http://aftv.news/2805766) · `arm64-v8a` [`5513127`](http://aftv.news/5513127) · `armeabi-v7a` [`6645847`](http://aftv.news/6645847)
 
 ## Screenshots
 
