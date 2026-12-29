@@ -265,7 +265,8 @@ open class MediaGridFragment(private val kind: String) : Fragment() {
             requireContext(),
             getString(R.string.tab_search),
             getString(R.string.media_search_hint),
-            searchQuery
+            searchQuery,
+            searchAction = true
         ) { q ->
             searchQuery = q.trim()
             headerAdapter?.setSearchChip(

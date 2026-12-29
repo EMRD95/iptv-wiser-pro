@@ -129,6 +129,21 @@ class MpvOptionsTest {
     }
 
     @Test
+    fun audioLanguagesFollowLocaleWithBibliographicAliasesAndEnglishFallback() {
+        val langs = dev.openstream.tv.util.Languages
+        assertEquals(listOf("fr", "fra", "fre", "en", "eng"), langs.preferredAudioLanguages(java.util.Locale.FRENCH))
+        assertEquals(listOf("de", "deu", "ger", "en", "eng"), langs.preferredAudioLanguages(java.util.Locale.GERMAN))
+        assertEquals(listOf("ar", "ara", "en", "eng"), langs.preferredAudioLanguages(java.util.Locale.forLanguageTag("ar")))
+        assertEquals(listOf("en", "eng"), langs.preferredAudioLanguages(java.util.Locale.ENGLISH))
+
+        val base = MpvOptions.Request("u", "", emptyMap(), false, 5000)
+        assertFalse(map(MpvOptions.build(base, 0)).containsKey("alang"))
+        val withAudio = base.copy(audioLang = "fr,fra,fre,en,eng")
+        assertEquals("fr,fra,fre,en,eng", map(MpvOptions.build(withAudio, 0))["alang"])
+        assertFalse(MpvEngine.canReuseCore(base, withAudio))
+    }
+
+    @Test
     fun aspectHelperRespectsOriginalRatioOnWidePhone() {
         // 16:9 content inside a 20:9 phone screen (2400x1080) must letterbox, not stretch.
         assertEquals(1920 to 1080, AspectHelper.computeSize(AspectMode.AUTO, 2400, 1080, 16f / 9f))

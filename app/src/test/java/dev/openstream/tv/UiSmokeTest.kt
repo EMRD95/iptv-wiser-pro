@@ -341,6 +341,33 @@ class UiSmokeTest {
     }
 
     @Test
+    fun mediaSearchDialogUsesSearchImeActionAndSubmitsImmediately() {
+        val activity = Robolectric.buildActivity(MainActivity::class.java, MainActivity.intent(app, MainActivity.TAB_MOVIES)).setup().get()
+        idle()
+        var submitted = ""
+        dev.openstream.tv.ui.common.Dialogs.input(
+            activity,
+            "Search",
+            "Title…",
+            "",
+            searchAction = true
+        ) { q -> submitted = q }
+        idle()
+        val dialog = org.robolectric.shadows.ShadowAlertDialog.getLatestDialog()
+        assertNotNull(dialog)
+        assertTrue(dialog!!.isShowing)
+        val input = dialog.findViewById<android.widget.EditText>(R.id.input)
+        assertNotNull(input)
+        val action = input!!.imeOptions and android.view.inputmethod.EditorInfo.IME_MASK_ACTION
+        assertEquals(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH, action)
+        input.setText("Matrix")
+        input.onEditorAction(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH)
+        idle()
+        assertEquals("Matrix", submitted)
+        assertFalse(dialog.isShowing)
+    }
+
+    @Test
     fun settingsButtonOpensSettings() {
         val intent = MainActivity.intent(app, MainActivity.TAB_HOME)
         val activity = Robolectric.buildActivity(MainActivity::class.java, intent).setup().get()
