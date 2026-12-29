@@ -545,11 +545,24 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
             }
             resolvedUrl = url
             val profile = db.profileDao().byId(profileId)
-            val ua = profile?.userAgent?.ifBlank { null } ?: prefs.userAgent.ifBlank { XtreamClient.DEFAULT_USER_AGENT }
-            val headers = emptyMap<String, String>()
+            val liveMeta = if (kind == KIND_LIVE) {
+                withContext(Dispatchers.IO) { db.liveDao().byStreamId(profileId, expectedStreamId) }
+            } else null
+            val ua = liveMeta?.userAgent?.ifBlank { null }
+                ?: profile?.userAgent?.ifBlank { null }
+                ?: prefs.userAgent.ifBlank { XtreamClient.DEFAULT_USER_AGENT }
+            val headers = if (!liveMeta?.referer.isNullOrBlank()) {
+                mapOf("Referer" to liveMeta!!.referer)
+            } else emptyMap()
+            val drmType = liveMeta?.drmType ?: ""
+            val drmKey = liveMeta?.drmKey ?: ""
+            val manifestType = liveMeta?.manifestType ?: ""
+            val requiresExoDrm = DrmHelper.normalizeScheme(drmType, drmKey).isNotBlank() && drmKey.isNotBlank()
             val startAt = (resumeOverride ?: 0L).coerceAtLeast(0L)
 
-            val engineName = when (kind) {
+            val engineName = if (requiresExoDrm) {
+                "exo"
+            } else when (kind) {
                 KIND_LIVE -> prefs.playerLive
                 KIND_MOVIE -> prefs.playerMovies
                 else -> prefs.playerSeries
@@ -574,7 +587,7 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
             applyAspect()
             activeEngine.setSpeed(speed)
             activeEngine.setMuted(muted)
-            activeEngine.prepare(url, ua, headers, startAt, isLive, prefs.bufferMs)
+            activeEngine.prepare(url, ua, headers, startAt, isLive, prefs.bufferMs, drmType, drmKey, manifestType)
             playWhenReady = true
             updatePlayIcon()
             updateStatusHud()

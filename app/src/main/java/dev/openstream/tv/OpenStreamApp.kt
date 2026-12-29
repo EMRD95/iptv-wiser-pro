@@ -23,7 +23,7 @@ import kotlinx.coroutines.launch
 class AppContainer(context: Context) {
     val prefs = AppPrefs(context)
     val db: AppDatabase = Room.databaseBuilder(context.applicationContext, AppDatabase::class.java, "openstream.db")
-        .addMigrations(MIGRATION_1_2)
+        .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
         .build()
     val repo = ContentRepository(context.applicationContext, db, prefs)
     val tmdb: TmdbRepository by lazy { TmdbRepository(context.applicationContext, db, prefs) }
@@ -37,6 +37,17 @@ class AppContainer(context: Context) {
                         "`cacheKey` TEXT NOT NULL, `json` TEXT NOT NULL, `updatedAt` INTEGER NOT NULL, " +
                         "PRIMARY KEY(`cacheKey`))"
                 )
+            }
+        }
+
+        /** v3 adds optional #KODIPROP DRM and HTTP header fields to live_streams. */
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `live_streams` ADD COLUMN `drmType` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `live_streams` ADD COLUMN `drmKey` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `live_streams` ADD COLUMN `manifestType` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `live_streams` ADD COLUMN `userAgent` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `live_streams` ADD COLUMN `referer` TEXT NOT NULL DEFAULT ''")
             }
         }
     }

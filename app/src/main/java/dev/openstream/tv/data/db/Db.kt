@@ -65,7 +65,12 @@ data class LiveStreamEntity(
     val added: String = "",
     val url: String = "",
     val isAdult: Boolean = false,
-    val position: Int = 0
+    val position: Int = 0,
+    val drmType: String = "",
+    val drmKey: String = "",
+    val manifestType: String = "",
+    val userAgent: String = "",
+    val referer: String = ""
 )
 
 @Entity(tableName = "movie_categories", indices = [Index(value = ["profileId", "categoryId"], unique = true)])
@@ -763,7 +768,7 @@ interface MetaDao {
         EpgEntity::class, ReminderEntity::class, SearchHistoryEntity::class, MetaEntity::class,
         TmdbCacheEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {

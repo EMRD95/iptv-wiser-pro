@@ -608,6 +608,7 @@ class LiveFragment : Fragment() {
         previewStreamId = stream.streamId
         updateEpgPanel(stream)
         previewJob?.cancel()
+        if (stream.drmType.isNotBlank() && stream.drmKey.isNotBlank()) return
         previewJob = viewLifecycleOwner.lifecycleScope.launch {
             delay(500)
             val url = withContext(Dispatchers.IO) {
