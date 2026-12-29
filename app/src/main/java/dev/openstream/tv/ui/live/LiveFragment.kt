@@ -469,13 +469,17 @@ class LiveFragment : Fragment() {
             val (streams, isGrouped) = withContext(Dispatchers.IO) {
                 if (query.isNotBlank()) {
                     val found = LiveEpgFilter.search(db, profileId, query, epgOnly)
-                    val sorted = found.sortedWith(compareBy({ categoryOrder(it.categoryId) }, { it.position }, { it.name.lowercase() }))
-                    sorted to true
+                    if (cat == CATEGORY_ALL) {
+                        found to false
+                    } else {
+                        val sorted = found.sortedWith(compareBy({ categoryOrder(it.categoryId) }, { it.position }, { it.name.lowercase() }))
+                        sorted to true
+                    }
                 } else {
                     when (cat) {
                         CATEGORY_RECENT -> recentChannels to false
                         CATEGORY_FAV -> favorites.mapNotNull { id -> db.liveDao().byStreamId(profileId, id) } to false
-                        CATEGORY_ALL -> LiveEpgFilter.streamsSortedByCategoryPage(db, profileId, PAGE_SIZE, offset, epgOnly) to true
+                        CATEGORY_ALL -> LiveEpgFilter.streamsPage(db, profileId, CATEGORY_ALL, PAGE_SIZE, offset, epgOnly) to false
                         else -> LiveEpgFilter.streamsPage(db, profileId, cat, PAGE_SIZE, offset, epgOnly) to false
                     }
                 }

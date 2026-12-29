@@ -93,6 +93,16 @@ object LiveEpgFilter {
         }
     }
 
+    suspend fun streamOffset(db: AppDatabase, profileId: Long, stream: LiveStreamEntity, epgOnly: Boolean): Int {
+        if (stream.id <= 0L) return 0
+        val dao = db.liveDao()
+        return when (requirePrograms(db, profileId, epgOnly)) {
+            null -> dao.streamOffset(profileId, stream.id)
+            true -> dao.streamOffsetWithEpg(profileId, stream.id)
+            false -> dao.streamOffsetWithEpgId(profileId, stream.id)
+        }
+    }
+
     suspend fun randomStream(db: AppDatabase, profileId: Long, epgOnly: Boolean): LiveStreamEntity? {
         val dao = db.liveDao()
         return when (requirePrograms(db, profileId, epgOnly)) {
