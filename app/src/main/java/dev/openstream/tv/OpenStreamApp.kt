@@ -28,7 +28,7 @@ class AppContainer(context: Context) {
     val repo = ContentRepository(context.applicationContext, db, prefs)
     val tmdb: TmdbRepository by lazy { TmdbRepository(context.applicationContext, db, prefs) }
 
-    private companion object {
+    internal companion object {
         /** v2 adds the TMDB response cache. */
         val MIGRATION_1_2 = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {
