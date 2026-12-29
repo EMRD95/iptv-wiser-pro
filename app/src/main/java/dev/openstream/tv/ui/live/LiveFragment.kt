@@ -170,6 +170,11 @@ class LiveFragment : Fragment() {
                     }
                     true
                 }
+            },
+            onTopEdge = {
+                val binding = _b ?: return@ChannelAdapter false
+                binding.channels.scrollToPosition(0)
+                binding.filter.requestFocus()
             }
         )
         applyChannelLayoutMode()

@@ -375,7 +375,8 @@ class ChannelAdapter(
     private val onClick: (LiveStreamEntity) -> Unit,
     private val onLongClick: ((LiveStreamEntity) -> Unit)? = null,
     private val onFocus: ((LiveStreamEntity) -> Unit)? = null,
-    private val onGridRightEdge: ((position: Int, nextStreamPos: Int?) -> Boolean)? = null
+    private val onGridRightEdge: ((position: Int, nextStreamPos: Int?) -> Boolean)? = null,
+    private val onTopEdge: (() -> Boolean)? = null
 ) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
 
     private val rows: MutableList<LiveRow> = ArrayList()
@@ -429,6 +430,16 @@ class ChannelAdapter(
         while (start > 0 && rows[start - 1] is LiveRow.Stream) start--
         val col = (position - start) % gridSpanCount.coerceAtLeast(1)
         return col == gridSpanCount.coerceAtLeast(1) - 1
+    }
+
+    /** True when [position] sits on the topmost focusable row (skipping any leading section header). */
+    fun isInFirstStreamRow(position: Int): Boolean {
+        if (position < 0 || position >= rows.size || rows[position] !is LiveRow.Stream) return false
+        if (!gridMode) return (0 until position).none { rows[it] is LiveRow.Stream }
+        var sectionStart = position
+        while (sectionStart > 0 && rows[sectionStart - 1] is LiveRow.Stream) sectionStart--
+        if ((0 until sectionStart).any { rows[it] is LiveRow.Stream }) return false
+        return (position - sectionStart) < gridSpanCount.coerceAtLeast(1)
     }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
@@ -529,13 +540,21 @@ class ChannelAdapter(
                             } else false
                         }
                         b.channelRoot.setOnKeyListener { _, keyCode, event ->
-                            if (event.action == android.view.KeyEvent.ACTION_DOWN &&
-                                keyCode == android.view.KeyEvent.KEYCODE_DPAD_RIGHT &&
-                                gridMode &&
-                                onGridRightEdge != null
-                            ) {
+                            if (event.action == android.view.KeyEvent.ACTION_DOWN) {
                                 val pos = holder.bindingAdapterPosition
-                                if (pos != RecyclerView.NO_POSITION && isEndOfGridRow(pos)) {
+                                if (keyCode == android.view.KeyEvent.KEYCODE_DPAD_UP &&
+                                    onTopEdge != null &&
+                                    pos != RecyclerView.NO_POSITION &&
+                                    isInFirstStreamRow(pos)
+                                ) {
+                                    return@setOnKeyListener onTopEdge.invoke()
+                                }
+                                if (keyCode == android.view.KeyEvent.KEYCODE_DPAD_RIGHT &&
+                                    gridMode &&
+                                    onGridRightEdge != null &&
+                                    pos != RecyclerView.NO_POSITION &&
+                                    isEndOfGridRow(pos)
+                                ) {
                                     val nextPos = ((pos + 1) until rows.size).firstOrNull { rows[it] is LiveRow.Stream }
                                     return@setOnKeyListener onGridRightEdge.invoke(pos, nextPos)
                                 }
@@ -571,6 +590,18 @@ class ChannelAdapter(
                                 onLongClick.invoke(item)
                                 true
                             } else false
+                        }
+                        b.channelRoot.setOnKeyListener { _, keyCode, event ->
+                            if (event.action == android.view.KeyEvent.ACTION_DOWN &&
+                                keyCode == android.view.KeyEvent.KEYCODE_DPAD_UP &&
+                                onTopEdge != null
+                            ) {
+                                val pos = holder.bindingAdapterPosition
+                                if (pos != RecyclerView.NO_POSITION && isInFirstStreamRow(pos)) {
+                                    return@setOnKeyListener onTopEdge.invoke()
+                                }
+                            }
+                            false
                         }
                     }
                 }
