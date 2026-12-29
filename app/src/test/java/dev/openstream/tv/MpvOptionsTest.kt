@@ -118,6 +118,17 @@ class MpvOptionsTest {
     }
 
     @Test
+    fun subtitlesAreDisabledByDefaultUnlessLanguageConfigured() {
+        val defaultOpts = map(MpvOptions.build(MpvOptions.Request("u", "", emptyMap(), false, 5000, subtitleLang = ""), 0))
+        assertEquals("no", defaultOpts["sid"])
+        assertFalse(defaultOpts.containsKey("slang"))
+
+        val frOpts = map(MpvOptions.build(MpvOptions.Request("u", "", emptyMap(), false, 5000, subtitleLang = " fr "), 0))
+        assertEquals("auto", frOpts["sid"])
+        assertEquals("fr", frOpts["slang"])
+    }
+
+    @Test
     fun aspectHelperRespectsOriginalRatioOnWidePhone() {
         // 16:9 content inside a 20:9 phone screen (2400x1080) must letterbox, not stretch.
         assertEquals(1920 to 1080, AspectHelper.computeSize(AspectMode.AUTO, 2400, 1080, 16f / 9f))
