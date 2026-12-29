@@ -348,7 +348,10 @@ class MpvEngine(private val surfaceView: SurfaceView, private val context: Conte
         headers: Map<String, String>,
         startMs: Long,
         isLive: Boolean,
-        bufferMs: Int
+        bufferMs: Int,
+        drmType: String,
+        drmKey: String,
+        manifestType: String
     ) {
         mainHandler.removeCallbacksAndMessages(null)
         val prevRequest = request

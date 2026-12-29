@@ -401,10 +401,10 @@ class ContentRepository(
                 db.liveDao().clearCategories(profileId)
                 chunked(catEntities, 300) { db.liveDao().insertCategories(it) }
                 val stmt = sqlDb.compileStatement(
-                    "INSERT INTO live_streams (profileId, streamId, name, icon, epgChannelId, categoryId, num, tvArchive, tvArchiveDuration, added, url, isAdult, position) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)"
+                    "INSERT INTO live_streams (profileId, streamId, name, icon, epgChannelId, categoryId, num, tvArchive, tvArchiveDuration, added, url, isAdult, position, drmType, drmKey, manifestType, userAgent, referer) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
                 )
                 val stmtBatch = sqlDb.compileStatement(
-                    "INSERT INTO live_streams (profileId, streamId, name, icon, epgChannelId, categoryId, num, tvArchive, tvArchiveDuration, added, url, isAdult, position) VALUES $LIVE_BATCH_PLACEHOLDERS"
+                    "INSERT INTO live_streams (profileId, streamId, name, icon, epgChannelId, categoryId, num, tvArchive, tvArchiveDuration, added, url, isAdult, position, drmType, drmKey, manifestType, userAgent, referer) VALUES $LIVE_BATCH_PLACEHOLDERS"
                 )
                 val liveStreamIds = Array(INSERT_BATCH_SIZE) { "" }
                 val liveNames = Array(INSERT_BATCH_SIZE) { "" }
@@ -436,6 +436,11 @@ class ContentRepository(
                             val adultFlag = isAdult || isAdultName(name)
                             stmtBatch.bindLong(b + 12, if (adultFlag) 1L else 0L)
                             stmtBatch.bindLong(b + 13, inserted.toLong())
+                            stmtBatch.bindString(b + 14, "")
+                            stmtBatch.bindString(b + 15, "")
+                            stmtBatch.bindString(b + 16, "")
+                            stmtBatch.bindString(b + 17, "")
+                            stmtBatch.bindString(b + 18, "")
                             liveStreamIds[batchIdx] = streamId
                             liveNames[batchIdx] = name
                             liveIcons[batchIdx] = icon
@@ -477,6 +482,11 @@ class ContentRepository(
                         stmt.bindString(11, "")
                         stmt.bindLong(12, if (liveAdult[i]) 1L else 0L)
                         stmt.bindLong(13, livePos[i].toLong())
+                        stmt.bindString(14, "")
+                        stmt.bindString(15, "")
+                        stmt.bindString(16, "")
+                        stmt.bindString(17, "")
+                        stmt.bindString(18, "")
                         stmt.execute()
                     }
                     if (soleProfile) {
@@ -853,11 +863,14 @@ class ContentRepository(
         db.liveDao().insertCategories(liveCats)
         prefs.saveCategoryDefaultOrder(profile.id, "live", liveCats.map { it.categoryId })
         val liveStreams = ArrayList<LiveStreamEntity>(liveEntries.size)
+        val seenLiveIds = HashSet<String>(liveEntries.size)
         liveEntries.forEachIndexed { i, e ->
+            val baseId = "m3u:${e.url.hashCode()}"
+            val uniqueId = if (seenLiveIds.add(baseId)) baseId else "${baseId}_$i"
             liveStreams.add(
                 LiveStreamEntity(
                     profileId = profile.id,
-                    streamId = "m3u:${e.url.hashCode()}",
+                    streamId = uniqueId,
                     name = e.name,
                     icon = e.logo,
                     epgChannelId = e.tvgId,
@@ -865,7 +878,12 @@ class ContentRepository(
                     num = i + 1,
                     url = e.url,
                     isAdult = isAdultName(e.name) || isAdultName(e.group),
-                    position = i
+                    position = i,
+                    drmType = e.drmType,
+                    drmKey = e.drmKey,
+                    manifestType = e.manifestType,
+                    userAgent = e.userAgent,
+                    referer = e.referer
                 )
             )
         }
@@ -1125,7 +1143,7 @@ class ContentRepository(
 
         // 50 * 19 = 950 bind parameters, staying under SQLite's legacy 999 variable limit (API 21-29).
         private const val INSERT_BATCH_SIZE = 50
-        private const val LIVE_COLS = 13
+        private const val LIVE_COLS = 18
         private const val MOVIE_COLS = 12
         private const val SERIES_COLS = 19
 

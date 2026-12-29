@@ -68,7 +68,7 @@ Opens in **~0.5 s**, loads **300,000 items in 2.44 s**, and stays **under 60 MB 
 * Category chips (All / Live / Movies / Series), persistent search history
 
 ### Player
-* Two engines behind one interface: **libmpv** (self-built [`openstream-mpv`](https://github.com/EMRD95/iptv-wiser-mpv) AAR, **default** on API 26+) and **Media3 ExoPlayer** (automatic fallback on API 21–25); mpv has a direct MediaCodec surface path with a GPU and a software fallback ladder, and reads MPEG-TS, AC3/EAC3/DTS and other streams ExoPlayer cannot
+* Two engines behind one interface with an explicit **Auto (default)** / **mpv** / **ExoPlayer** selector: **libmpv** (self-built [`openstream-mpv`](https://github.com/EMRD95/iptv-wiser-mpv) AAR, API 26+) handles MPEG-TS, HLS, AC3/EAC3/DTS and raw streams ExoPlayer cannot, while **Media3 ExoPlayer 1.11.2** (API 23+) handles `#KODIPROP` DRM (ClearKey / Widevine / PlayReady), DASH (`.mpd`), SmoothStreaming (`.ism`), and older API 23–25 devices
 * Subtitles on mpv via overlay rendering on `mediacodec_embed` and automatic `vo=gpu` upgrade for bitmap codecs (PGS/DVB/DVD/teletext), with TV auto-scaling (`1.6×`), color/background styles, and live delay adjustment (`±s`)
 * Default engine selectable per content type (live / movies / series); one tap switches engine
 * TLS certificate verification toggle for mpv (off by default: IPTV panels often use self-signed certificates; turn it on to use the Android system CA store)

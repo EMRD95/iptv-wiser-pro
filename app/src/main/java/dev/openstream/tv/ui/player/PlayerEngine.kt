@@ -10,6 +10,7 @@ import android.widget.LinearLayout
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
@@ -18,6 +19,9 @@ import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.drm.DefaultDrmSessionManager
+import androidx.media3.exoplayer.drm.FrameworkMediaDrm
+import androidx.media3.exoplayer.drm.LocalMediaDrmCallback
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 
@@ -54,7 +58,17 @@ interface PlayerEngine {
     var callback: Callback?
     val name: String
 
-    fun prepare(url: String, userAgent: String, headers: Map<String, String>, startMs: Long, isLive: Boolean, bufferMs: Int)
+    fun prepare(
+        url: String,
+        userAgent: String,
+        headers: Map<String, String>,
+        startMs: Long,
+        isLive: Boolean,
+        bufferMs: Int,
+        drmType: String = "",
+        drmKey: String = "",
+        manifestType: String = ""
+    )
     fun play()
     fun pause()
     fun isPlaying(): Boolean
@@ -158,6 +172,129 @@ object AspectHelper {
 }
 
 // ---------------------------------------------------------------------------
+// DRM / #KODIPROP helper (pure Kotlin, JVM-testable, minSdk 21 safe)
+// ---------------------------------------------------------------------------
+
+object DrmHelper {
+    private const val B64_URL = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+
+    /** Normalizes a #KODIPROP license_type (or infers ClearKey from inline key syntax). */
+    fun normalizeScheme(rawType: String, rawKey: String = ""): String {
+        val t = rawType.trim().lowercase()
+        return when {
+            t.contains("clearkey") -> "clearkey"
+            t.contains("widevine") -> "widevine"
+            t.contains("playready") -> "playready"
+            t.isEmpty() && rawKey.isNotBlank() -> {
+                val (clean, _) = parseLicenseKeyAndHeaders(rawKey)
+                when {
+                    clean.startsWith("{") -> "clearkey"
+                    isHexKeyPairList(clean) -> "clearkey"
+                    else -> ""
+                }
+            }
+            else -> ""
+        }
+    }
+
+    fun isHttpUrl(value: String): Boolean {
+        val v = value.trim().lowercase()
+        return v.startsWith("http://") || v.startsWith("https://")
+    }
+
+    /** Splits "https://license.example/wv|User-Agent=foo&Referer=bar|R{SSM}|" into (url, headers). */
+    fun parseLicenseKeyAndHeaders(rawKey: String): Pair<String, Map<String, String>> {
+        val trimmed = rawKey.trim()
+        val pipeIdx = trimmed.indexOf('|')
+        if (pipeIdx < 0) return trimmed to emptyMap()
+        val keyPart = trimmed.substring(0, pipeIdx).trim()
+        val rest = trimmed.substring(pipeIdx + 1)
+        val headerSegment = rest.substringBefore('|')
+        val headers = LinkedHashMap<String, String>()
+        for (pair in headerSegment.split('&')) {
+            val eq = pair.indexOf('=')
+            if (eq <= 0) continue
+            val k = pair.substring(0, eq).trim()
+            val v = pair.substring(eq + 1).trim()
+            if (k.isNotEmpty() && v.isNotEmpty()) headers[k] = v
+        }
+        return keyPart to headers
+    }
+
+    /** Converts ClearKey "kid_hex:key_hex[,kid2:key2]" or inline JWK JSON into JWK JSON bytes string. */
+    fun buildClearKeyJson(rawKey: String): String? {
+        val (clean, _) = parseLicenseKeyAndHeaders(rawKey)
+        if (clean.isEmpty() || isHttpUrl(clean)) return null
+        if (clean.startsWith("{")) return clean
+        val keys = ArrayList<String>()
+        for (entry in clean.split(',')) {
+            val parts = entry.trim().split(':')
+            if (parts.size != 2) continue
+            val kidBytes = hexToBytes(parts[0]) ?: return null
+            val keyBytes = hexToBytes(parts[1]) ?: return null
+            if (kidBytes.isEmpty() || keyBytes.isEmpty()) return null
+            keys.add("""{"kty":"oct","k":"${base64UrlNoPad(keyBytes)}","kid":"${base64UrlNoPad(kidBytes)}"}""")
+        }
+        if (keys.isEmpty()) return null
+        return """{"keys":[${keys.joinToString(",")}],"type":"temporary"}"""
+    }
+
+    fun resolveMimeHint(url: String, manifestType: String): String {
+        val m = manifestType.trim().lowercase()
+        if (m == "mpd" || m == "dash") return "mpd"
+        if (m == "hls" || m == "m3u8") return "hls"
+        if (m == "ism" || m == "isml" || m == "ss" || m == "smoothstreaming") return "ss"
+        val path = url.substringBefore('?').substringBefore('#').lowercase()
+        return when {
+            path.endsWith(".mpd") || path.contains("format=mpd") -> "mpd"
+            path.endsWith(".m3u8") || path.contains("format=m3u8") -> "hls"
+            path.endsWith(".ism/manifest") || path.endsWith(".isml/manifest") || path.endsWith(".ism") || path.endsWith(".isml") -> "ss"
+            else -> ""
+        }
+    }
+
+    private fun isHexKeyPairList(value: String): Boolean {
+        val entries = value.split(',')
+        if (entries.isEmpty()) return false
+        return entries.all { entry ->
+            val parts = entry.trim().split(':')
+            parts.size == 2 && hexToBytes(parts[0]) != null && hexToBytes(parts[1]) != null
+        }
+    }
+
+    private fun hexToBytes(raw: String): ByteArray? {
+        val clean = raw.trim().replace("-", "").replace(" ", "").removePrefix("0x").removePrefix("0X")
+        if (clean.isEmpty() || (clean.length and 1) != 0) return null
+        val out = ByteArray(clean.length / 2)
+        for (i in out.indices) {
+            val hi = Character.digit(clean[i * 2], 16)
+            val lo = Character.digit(clean[i * 2 + 1], 16)
+            if (hi < 0 || lo < 0) return null
+            out[i] = ((hi shl 4) or lo).toByte()
+        }
+        return out
+    }
+
+    internal fun base64UrlNoPad(bytes: ByteArray): String {
+        val sb = StringBuilder((bytes.size * 4 + 2) / 3)
+        var i = 0
+        while (i < bytes.size) {
+            val b0 = bytes[i].toInt() and 0xFF
+            val has1 = i + 1 < bytes.size
+            val has2 = i + 2 < bytes.size
+            val b1 = if (has1) bytes[i + 1].toInt() and 0xFF else 0
+            val b2 = if (has2) bytes[i + 2].toInt() and 0xFF else 0
+            sb.append(B64_URL[(b0 ushr 2) and 0x3F])
+            sb.append(B64_URL[((b0 shl 4) or (b1 ushr 4)) and 0x3F])
+            if (has1) sb.append(B64_URL[((b1 shl 2) or (b2 ushr 6)) and 0x3F])
+            if (has2) sb.append(B64_URL[b2 and 0x3F])
+            i += 3
+        }
+        return sb.toString()
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Media3 / ExoPlayer engine
 // ---------------------------------------------------------------------------
 
@@ -174,6 +311,47 @@ class ExoEngine(private val playerView: PlayerView, private val context: Context
     private var startMs: Long = 0L
     private var currentVideoAspect: Float = 0f
     private var lastUserAgent: String = ""
+    private var lastHeaders: Map<String, String> = emptyMap()
+    private var lastDrmType: String = ""
+    private var lastDrmKey: String = ""
+    private var lastManifestType: String = ""
+
+    private fun buildMediaItem(
+        url: String,
+        headers: Map<String, String>,
+        drmScheme: String,
+        drmKey: String,
+        manifestType: String,
+        useLocalClearKey: Boolean
+    ): MediaItem {
+        val builder = MediaItem.Builder().setUri(url)
+        when (DrmHelper.resolveMimeHint(url, manifestType)) {
+            "mpd" -> builder.setMimeType(MimeTypes.APPLICATION_MPD)
+            "hls" -> builder.setMimeType(MimeTypes.APPLICATION_M3U8)
+            "ss" -> builder.setMimeType(MimeTypes.APPLICATION_SS)
+        }
+        if (!useLocalClearKey && drmScheme.isNotEmpty() && drmKey.isNotBlank()) {
+            val uuid = when (drmScheme) {
+                "widevine" -> C.WIDEVINE_UUID
+                "playready" -> C.PLAYREADY_UUID
+                "clearkey" -> C.CLEARKEY_UUID
+                else -> null
+            }
+            val (licenseUrl, licenseHeaders) = DrmHelper.parseLicenseKeyAndHeaders(drmKey)
+            if (uuid != null && DrmHelper.isHttpUrl(licenseUrl)) {
+                val merged = LinkedHashMap<String, String>()
+                merged.putAll(headers)
+                merged.putAll(licenseHeaders)
+                val drmCfg = MediaItem.DrmConfiguration.Builder(uuid)
+                    .setLicenseUri(licenseUrl)
+                    .setMultiSession(true)
+                    .apply { if (merged.isNotEmpty()) setLicenseRequestHeaders(merged) }
+                    .build()
+                builder.setDrmConfiguration(drmCfg)
+            }
+        }
+        return builder.build()
+    }
 
     override fun prepare(
         url: String,
@@ -181,15 +359,28 @@ class ExoEngine(private val playerView: PlayerView, private val context: Context
         headers: Map<String, String>,
         startMs: Long,
         isLive: Boolean,
-        bufferMs: Int
+        bufferMs: Int,
+        drmType: String,
+        drmKey: String,
+        manifestType: String
     ) {
         this.startMs = startMs.coerceAtLeast(0)
         currentVideoAspect = 0f
+        val drmScheme = DrmHelper.normalizeScheme(drmType, drmKey)
+        val clearKeyJson = if (drmScheme == "clearkey") DrmHelper.buildClearKeyJson(drmKey) else null
+        val useLocalClearKey = clearKeyJson != null
+
         val existing = player
-        if (existing != null && lastUserAgent == userAgent) {
+        if (existing != null &&
+            lastUserAgent == userAgent &&
+            lastHeaders == headers &&
+            lastDrmType == drmScheme &&
+            lastDrmKey == drmKey &&
+            lastManifestType == manifestType
+        ) {
             audioGroups = emptyList()
             subtitleGroups = emptyList()
-            val item = MediaItem.Builder().setUri(url).build()
+            val item = buildMediaItem(url, headers, drmScheme, drmKey, manifestType, useLocalClearKey)
             existing.setMediaItem(item, this.startMs)
             existing.setPlaybackSpeed(speed.coerceAtLeast(0.25f))
             existing.volume = if (muted) 0f else 1f
@@ -199,6 +390,10 @@ class ExoEngine(private val playerView: PlayerView, private val context: Context
         }
         releasePlayer()
         lastUserAgent = userAgent
+        lastHeaders = headers
+        lastDrmType = drmScheme
+        lastDrmKey = drmKey
+        lastManifestType = manifestType
         val loadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
             .setBufferDurationsMs(
                 bufferMs.coerceAtLeast(5_000),
@@ -212,7 +407,15 @@ class ExoEngine(private val playerView: PlayerView, private val context: Context
             .setConnectTimeoutMs(20_000)
             .setReadTimeoutMs(20_000)
             .setUserAgent(userAgent)
+            .apply { if (headers.isNotEmpty()) setDefaultRequestProperties(headers) }
         val mediaSourceFactory = DefaultMediaSourceFactory(httpFactory)
+        if (clearKeyJson != null) {
+            val drmManager = DefaultDrmSessionManager.Builder()
+                .setUuidAndExoMediaDrmProvider(C.CLEARKEY_UUID, FrameworkMediaDrm.DEFAULT_PROVIDER)
+                .setMultiSession(true)
+                .build(LocalMediaDrmCallback(clearKeyJson.toByteArray(Charsets.UTF_8)))
+            mediaSourceFactory.setDrmSessionManagerProvider { drmManager }
+        }
         val p = ExoPlayer.Builder(context)
             .setLoadControl(loadControl)
             .setMediaSourceFactory(mediaSourceFactory)
@@ -262,7 +465,7 @@ class ExoEngine(private val playerView: PlayerView, private val context: Context
                 }
             }
         })
-        val item = MediaItem.Builder().setUri(url).build()
+        val item = buildMediaItem(url, headers, drmScheme, drmKey, manifestType, useLocalClearKey)
         p.setMediaItem(item, this.startMs)
         p.setPlaybackSpeed(speed.coerceAtLeast(0.25f))
         p.volume = if (muted) 0f else 1f
@@ -410,6 +613,38 @@ class ExoEngine(private val playerView: PlayerView, private val context: Context
 // ---------------------------------------------------------------------------
 // Factory
 // ---------------------------------------------------------------------------
+
+object EngineSelector {
+    const val MODE_AUTO = "auto"
+    const val MODE_MPV = "mpv"
+    const val MODE_EXO = "exo"
+
+    /**
+     * Resolves the concrete playback engine ("mpv" or "exo").
+     * - "mpv" and "exo" are strict user pins (never silently overridden).
+     * - "auto" picks ExoPlayer for DRM, SmoothStreaming (.ism/.isml), and DASH (.mpd),
+     *   and libmpv for everything else (MPEG-TS, HLS, MP4, MKV, AC3/EAC3/DTS/MP2, DVB/PGS subs).
+     */
+    fun resolve(
+        preference: String,
+        url: String,
+        drmType: String = "",
+        drmKey: String = "",
+        manifestType: String = "",
+        mpvAvailable: Boolean = true
+    ): String {
+        if (!mpvAvailable) return MODE_EXO
+        return when (preference) {
+            MODE_MPV -> MODE_MPV
+            MODE_EXO -> MODE_EXO
+            else -> {
+                val hasDrm = DrmHelper.normalizeScheme(drmType, drmKey).isNotBlank() && drmKey.isNotBlank()
+                val mimeHint = DrmHelper.resolveMimeHint(url, manifestType)
+                if (hasDrm || mimeHint == "ss" || mimeHint == "mpd") MODE_EXO else MODE_MPV
+            }
+        }
+    }
+}
 
 object EngineFactory {
     /** Engines in the order the in-player "switch engine" button cycles through them. */

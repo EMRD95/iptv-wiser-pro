@@ -353,6 +353,7 @@
     <string name="next_program">À suivre</string>
     <string name="no_epg">Aucune donnée EPG</string>
     <string name="now_playing">En cours</string>
+    <string name="player_engine_auto">Auto (recommandé)</string>
     <string name="player_engine_exo">ExoPlayer (Media3)</string>
     <string name="player_next_episode_in">Épisode suivant dans %1$d s</string>
     <string name="player_parental_locked">Cette chaîne est verrouillée par le contrôle parental.</string>

@@ -11,7 +11,10 @@ data class M3uEntry(
     val kind: String = "live", // live | movie | series
     val containerExtension: String = "",
     val userAgent: String = "",
-    val referer: String = ""
+    val referer: String = "",
+    val drmType: String = "",
+    val drmKey: String = "",
+    val manifestType: String = ""
 )
 
 data class M3uResult(
@@ -43,6 +46,9 @@ object M3uParser {
         var pendingGroup = ""
         var pendingUa = ""
         var pendingReferer = ""
+        var pendingDrmType = ""
+        var pendingDrmKey = ""
+        var pendingManifestType = ""
         var hasExtInf = false
 
         val lines = text.replace("\r\n", "\n").replace('\r', '\n').split('\n')
@@ -69,6 +75,9 @@ object M3uParser {
                     pendingGroup = pendingAttrs["group-title"] ?: ""
                     pendingUa = ""
                     pendingReferer = ""
+                    pendingDrmType = ""
+                    pendingDrmKey = ""
+                    pendingManifestType = ""
                 }
 
                 line.startsWith("#EXTGRP", ignoreCase = true) -> {
@@ -86,7 +95,23 @@ object M3uParser {
                 }
 
                 line.startsWith("#KODIPROP", ignoreCase = true) -> {
-                    // inputstream.adaptive properties are ignored (not supported by Media3/LibVLC).
+                    val prop = line.substringAfter(':').trim()
+                    val key = prop.substringBefore('=').trim().lowercase()
+                    val value = prop.substringAfter('=', "").trim()
+                    when (key) {
+                        "inputstream.adaptive.license_type" -> pendingDrmType = value
+                        "inputstream.adaptive.license_key" -> pendingDrmKey = value
+                        "inputstream.adaptive.manifest_type" -> pendingManifestType = value.lowercase()
+                        "inputstream.adaptive.stream_headers" -> {
+                            for (part in value.split('&')) {
+                                val hk = part.substringBefore('=').trim().lowercase()
+                                val hv = part.substringAfter('=', "").trim()
+                                if (hv.isEmpty()) continue
+                                if (hk == "user-agent" && pendingUa.isBlank()) pendingUa = hv
+                                if ((hk == "referer" || hk == "referrer") && pendingReferer.isBlank()) pendingReferer = hv
+                            }
+                        }
+                    }
                 }
 
                 line.startsWith("#") -> {
@@ -99,13 +124,21 @@ object M3uParser {
                         // Bare URL list without #EXTINF: still useful.
                         entries.add(buildEntry(url = line, name = "", attrs = emptyMap(), group = "", duration = -1, ua = "", ref = ""))
                     } else {
-                        entries.add(buildEntry(line, pendingName, pendingAttrs, pendingGroup, pendingDuration, pendingUa, pendingReferer))
+                        entries.add(
+                            buildEntry(
+                                line, pendingName, pendingAttrs, pendingGroup, pendingDuration,
+                                pendingUa, pendingReferer, pendingDrmType, pendingDrmKey, pendingManifestType
+                            )
+                        )
                     }
                     hasExtInf = false
                     pendingName = ""
                     pendingGroup = ""
                     pendingUa = ""
                     pendingReferer = ""
+                    pendingDrmType = ""
+                    pendingDrmKey = ""
+                    pendingManifestType = ""
                     pendingAttrs = emptyMap()
                     pendingDuration = -1
                 }
@@ -121,7 +154,10 @@ object M3uParser {
         group: String,
         duration: Int,
         ua: String,
-        ref: String
+        ref: String,
+        drmType: String = "",
+        drmKey: String = "",
+        manifestType: String = ""
     ): M3uEntry {
         val cleanUrl = url.substringBefore('|').trim() // strip Kodi "|User-Agent=..." suffix
         val path = cleanUrl.substringBefore('?').substringBefore('#')
@@ -153,7 +189,10 @@ object M3uParser {
             kind = kind,
             containerExtension = container,
             userAgent = ua,
-            referer = ref
+            referer = ref,
+            drmType = drmType,
+            drmKey = drmKey,
+            manifestType = manifestType
         )
     }
 

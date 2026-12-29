@@ -121,6 +121,99 @@ class M3uParserTest {
     }
 
     @Test
+    fun parsesKodiPropDrmAndResetsBetweenEntries() {
+        val text = """
+            #EXTM3U
+            #EXTINF:-1 group-title="DRM",ClearKey Chan
+            #KODIPROP:inputstream.adaptive.manifest_type=mpd
+            #KODIPROP:inputstream.adaptive.license_type=org.w3.clearkey
+            #KODIPROP:inputstream.adaptive.license_key=00112233445566778899aabbccddeeff:ffeeddccbbaa99887766554433221100
+            #KODIPROP:inputstream.adaptive.stream_headers=User-Agent=MyAgent/2.0&Referer=https://example.com/
+            https://cdn.example.com/live/manifest.mpd
+            #EXTINF:-1 group-title="Plain",Normal Chan
+            https://cdn.example.com/live/plain.m3u8
+            #EXTINF:-1 group-title="DRM",Widevine Chan
+            #KODIPROP:inputstream.adaptive.license_type=com.widevine.alpha
+            #KODIPROP:inputstream.adaptive.license_key=https://lic.example.com/wv|Origin=https://example.com|R{SSM}|
+            https://cdn.example.com/wv/index
+        """.trimIndent()
+        val entries = M3uParser.parse(text).entries
+        assertEquals(3, entries.size)
+
+        val ck = entries[0]
+        assertEquals("org.w3.clearkey", ck.drmType)
+        assertEquals("00112233445566778899aabbccddeeff:ffeeddccbbaa99887766554433221100", ck.drmKey)
+        assertEquals("mpd", ck.manifestType)
+        assertEquals("MyAgent/2.0", ck.userAgent)
+        assertEquals("https://example.com/", ck.referer)
+
+        val plain = entries[1]
+        assertEquals("", plain.drmType)
+        assertEquals("", plain.drmKey)
+        assertEquals("", plain.manifestType)
+        assertEquals("", plain.userAgent)
+        assertEquals("", plain.referer)
+
+        val wv = entries[2]
+        assertEquals("com.widevine.alpha", wv.drmType)
+        assertEquals("https://lic.example.com/wv|Origin=https://example.com|R{SSM}|", wv.drmKey)
+    }
+
+    @Test
+    fun drmHelperConvertsClearKeyHexJsonAndHeaders() {
+        val helper = dev.openstream.tv.ui.player.DrmHelper
+        assertEquals("clearkey", helper.normalizeScheme("org.w3.clearkey"))
+        assertEquals("widevine", helper.normalizeScheme("com.widevine.alpha"))
+        assertEquals("clearkey", helper.normalizeScheme("", "00112233445566778899aabbccddeeff:ffeeddccbbaa99887766554433221100"))
+        assertEquals("", helper.normalizeScheme("", "not-a-key"))
+
+        val json = helper.buildClearKeyJson("00112233445566778899aabbccddeeff:ffeeddccbbaa99887766554433221100")
+        assertNotNull(json)
+        assertTrue(json!!.contains("\"kty\":\"oct\""))
+        assertTrue(json.contains("\"kid\":\"ABEiM0RVZneImaq7zN3u_w\""))
+        assertTrue(json.contains("\"k\":\"_-7dzLuqmYh3ZlVEMyIRAA\""))
+        assertTrue(json.contains("\"type\":\"temporary\""))
+
+        val rawJson = """{"keys":[{"kty":"oct","k":"abc","kid":"def"}],"type":"temporary"}"""
+        assertEquals(rawJson, helper.buildClearKeyJson(rawJson))
+        assertNull(helper.buildClearKeyJson("https://license.example.com/ck"))
+
+        val (licUrl, licHeaders) = helper.parseLicenseKeyAndHeaders("https://lic.example.com/wv|User-Agent=UA1&Referer=https://ref|R{SSM}|")
+        assertEquals("https://lic.example.com/wv", licUrl)
+        assertEquals("UA1", licHeaders["User-Agent"])
+        assertEquals("https://ref", licHeaders["Referer"])
+
+        assertEquals("mpd", helper.resolveMimeHint("https://host/stream?id=1", "mpd"))
+        assertEquals("mpd", helper.resolveMimeHint("https://host/live/ch1.mpd?token=abc", ""))
+        assertEquals("hls", helper.resolveMimeHint("https://host/live/ch1.m3u8", ""))
+        assertEquals("ss", helper.resolveMimeHint("https://host/live/ch1.ism/Manifest", ""))
+        assertEquals("ss", helper.resolveMimeHint("https://host/live/ch1", "ism"))
+        assertEquals("hls", helper.resolveMimeHint("https://host/live/ch1.isml/manifest(format=m3u8)", ""))
+        assertEquals("mpd", helper.resolveMimeHint("https://host/live/ch1.isml/manifest(format=mpd-time-csf)", ""))
+        assertEquals("", helper.resolveMimeHint("https://host/live/ch1.ts", ""))
+    }
+
+    @Test
+    fun engineSelectorRespectsPinsAndAutoRoutesByFormat() {
+        val sel = dev.openstream.tv.ui.player.EngineSelector
+        // Auto routes DRM, SmoothStreaming, and DASH to ExoPlayer; everything else to mpv.
+        assertEquals("exo", sel.resolve("auto", "https://host/live.mpd", "org.w3.clearkey", "0011:2233", "mpd"))
+        assertEquals("exo", sel.resolve("auto", "https://host/live.ism/Manifest"))
+        assertEquals("exo", sel.resolve("auto", "https://host/live.mpd"))
+        assertEquals("mpv", sel.resolve("auto", "https://host/live.isml/manifest(format=m3u8)"))
+        assertEquals("mpv", sel.resolve("auto", "https://host/live.m3u8"))
+        assertEquals("mpv", sel.resolve("auto", "https://host/live/12345.ts"))
+        assertEquals("mpv", sel.resolve("auto", "https://host/movie/abc.mkv"))
+
+        // Explicit user pins are never silently overridden (when mpv is available).
+        assertEquals("mpv", sel.resolve("mpv", "https://host/live.mpd", "org.w3.clearkey", "0011:2233", "mpd"))
+        assertEquals("exo", sel.resolve("exo", "https://host/live/12345.ts"))
+
+        // Devices without libmpv (< API 26) always use ExoPlayer.
+        assertEquals("exo", sel.resolve("mpv", "https://host/live/12345.ts", mpvAvailable = false))
+    }
+
+    @Test
     fun parsesManyChannels() {
         val sb = StringBuilder("#EXTM3U\n")
         for (i in 1..500) {

@@ -545,15 +545,33 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
             }
             resolvedUrl = url
             val profile = db.profileDao().byId(profileId)
-            val ua = profile?.userAgent?.ifBlank { null } ?: prefs.userAgent.ifBlank { XtreamClient.DEFAULT_USER_AGENT }
-            val headers = emptyMap<String, String>()
-            val startAt = (resumeOverride ?: 0L).coerceAtLeast(0L)
-
-            val engineName = when (kind) {
+            val liveMeta = if (kind == KIND_LIVE) {
+                withContext(Dispatchers.IO) { db.liveDao().byStreamId(profileId, expectedStreamId) }
+            } else null
+            val ua = liveMeta?.userAgent?.ifBlank { null }
+                ?: profile?.userAgent?.ifBlank { null }
+                ?: prefs.userAgent.ifBlank { XtreamClient.DEFAULT_USER_AGENT }
+            val headers = if (!liveMeta?.referer.isNullOrBlank()) {
+                mapOf("Referer" to liveMeta!!.referer)
+            } else emptyMap()
+            val drmType = liveMeta?.drmType ?: ""
+            val drmKey = liveMeta?.drmKey ?: ""
+            val manifestType = liveMeta?.manifestType ?: ""
+            val enginePref = when (kind) {
                 KIND_LIVE -> prefs.playerLive
                 KIND_MOVIE -> prefs.playerMovies
                 else -> prefs.playerSeries
             }
+            val mpvAvailable = android.os.Build.VERSION.SDK_INT >= 26
+            val startAt = (resumeOverride ?: 0L).coerceAtLeast(0L)
+            val engineName = EngineSelector.resolve(
+                preference = enginePref,
+                url = url,
+                drmType = drmType,
+                drmKey = drmKey,
+                manifestType = manifestType,
+                mpvAvailable = mpvAvailable
+            )
             // Reuse the running engine when zapping within the same engine (avoids Surface/libmpv teardown races).
             val reusable = engine?.takeIf { !forceRecreate && it.name == engineName }
             val activeEngine = if (reusable != null) {
@@ -574,7 +592,7 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
             applyAspect()
             activeEngine.setSpeed(speed)
             activeEngine.setMuted(muted)
-            activeEngine.prepare(url, ua, headers, startAt, isLive, prefs.bufferMs)
+            activeEngine.prepare(url, ua, headers, startAt, isLive, prefs.bufferMs, drmType, drmKey, manifestType)
             playWhenReady = true
             updatePlayIcon()
             updateStatusHud()
@@ -1828,13 +1846,11 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
     }
 
     private fun switchEngine() {
-        val current = when (kind) {
-            KIND_LIVE -> prefs.playerLive
-            KIND_MOVIE -> prefs.playerMovies
-            else -> prefs.playerSeries
+        val next = if (engine?.name == EngineSelector.MODE_MPV) {
+            EngineSelector.MODE_EXO
+        } else {
+            EngineSelector.MODE_MPV
         }
-        val engines = EngineFactory.ENGINES
-        val next = engines[(engines.indexOf(current).coerceAtLeast(0) + 1) % engines.size]
         when (kind) {
             KIND_LIVE -> prefs.playerLive = next
             KIND_MOVIE -> prefs.playerMovies = next

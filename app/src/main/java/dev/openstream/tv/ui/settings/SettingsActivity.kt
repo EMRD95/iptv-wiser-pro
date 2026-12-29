@@ -234,8 +234,11 @@ class SettingsActivity : AppCompatActivity() {
     private fun pinsSummary(): String =
         if (prefs.pin.isBlank()) getString(R.string.settings_parental_set_pin) else "••••"
 
-    private fun engineLabel(key: String): String =
-        if (key == "mpv") getString(R.string.player_engine_mpv) else getString(R.string.player_engine_exo)
+    private fun engineLabel(key: String): String = when (key) {
+        "mpv" -> getString(R.string.player_engine_mpv)
+        "exo" -> getString(R.string.player_engine_exo)
+        else -> getString(R.string.player_engine_auto)
+    }
 
     private fun handleToggle(row: SettingRow.Toggle, checked: Boolean) {
         when (row.key) {
@@ -371,7 +374,7 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun chooseEngine(key: String) {
-        val values = listOf("mpv", "exo")
+        val values = listOf("auto", "mpv", "exo")
         val labels = values.map { engineLabel(it) }
         val current = when (key) {
             "player_live" -> prefs.playerLive
