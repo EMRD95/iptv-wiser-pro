@@ -22,6 +22,7 @@ import dev.openstream.tv.ui.live.LiveFragment
 import dev.openstream.tv.ui.settings.SettingsActivity
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -180,6 +181,25 @@ class UiSmokeTest {
         allHolder!!.itemView.performClick()
         waitFor { rv.adapter!!.itemCount == 5 }
         assertEquals(5, rv.adapter!!.itemCount)
+
+        // D-pad Up from the first channel card under the leading "All" header must jump to search bar.
+        val chAdapter = rv.adapter as dev.openstream.tv.ui.adapters.ChannelAdapter
+        assertFalse(chAdapter.isInFirstStreamRow(0))
+        assertTrue(chAdapter.isInFirstStreamRow(1))
+        assertTrue(chAdapter.isInFirstStreamRow(2))
+        assertFalse(chAdapter.isInFirstStreamRow(3))
+        assertFalse(chAdapter.isInFirstStreamRow(4))
+        val firstChannelForUp = rv.findViewHolderForAdapterPosition(1)
+        assertNotNull(firstChannelForUp)
+        firstChannelForUp!!.itemView.requestFocus()
+        firstChannelForUp.itemView.dispatchKeyEvent(
+            android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_DPAD_UP)
+        )
+        idle()
+        assertTrue(
+            "Expected D-pad Up on first 'All' channel to focus search bar",
+            activity.findViewById<View>(R.id.filter).hasFocus()
+        )
 
         // Opening a channel directly from "All" must inherit randomScopeAll = true automatically.
         // On wide/TV layout, first tap selects preview and second tap opens PlayerActivity.

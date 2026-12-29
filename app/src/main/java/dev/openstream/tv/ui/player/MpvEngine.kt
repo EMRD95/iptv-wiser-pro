@@ -125,7 +125,14 @@ object MpvOptions {
         set("sub-auto", "fuzzy")
         set("sub-fonts-dir", "/system/fonts")
         set("sub-font-size", subtitleFontSizeForMpv(req.subtitleSizeSp, req.isTv).toString())
-        if (req.subtitleLang.isNotBlank()) set("slang", req.subtitleLang.trim())
+        val lang = req.subtitleLang.trim()
+        if (lang.isNotEmpty()) {
+            set("slang", lang)
+            set("sid", "auto")
+        } else {
+            // Keep subtitles off unless the user explicitly configured a default language or picked a track.
+            set("sid", "no")
+        }
         set("volume-max", "150")
         set("flatten-editions", "yes")
         set("keepaspect", "yes")
@@ -399,6 +406,7 @@ class MpvEngine(private val surfaceView: SurfaceView, private val context: Conte
             isSwitching = true
             runCatching { existing.setPropertyString("stream-lavf-o", MpvOptions.streamLavfOptions(nextRequest.url)) }
             runCatching { existing.setPropertyDouble("sub-delay", 0.0) }
+            runCatching { existing.setPropertyString("sid", if (nextRequest.subtitleLang.isBlank()) "no" else "auto") }
             runCatching { existing.setPropertyBoolean("pause", false) }
             runCatching { existing.setPropertyDouble("speed", speed.coerceAtLeast(0.25f).toDouble()) }
             applyAspect()
