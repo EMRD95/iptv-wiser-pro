@@ -1,5 +1,10 @@
 package dev.openstream.tv.data.api
 
+import java.io.BufferedReader
+import java.io.ByteArrayInputStream
+import java.io.InputStream
+import java.io.InputStreamReader
+
 /** One entry parsed from an M3U / M3U8 playlist. */
 data class M3uEntry(
     val name: String,
@@ -29,6 +34,8 @@ data class M3uResult(
 object M3uParser {
 
     private val ATTR_REGEX = Regex("([A-Za-z0-9_-]+)=\"([^\"]*)\"")
+    private val X_TVG_URL_REGEX = Regex("x-tvg-url=\"([^\"]*)\"")
+    private val URL_TVG_REGEX = Regex("url-tvg=\"([^\"]*)\"")
 
     private val VIDEO_EXTENSIONS = setOf(
         "mp4", "mkv", "avi", "mov", "webm", "m4v", "mpg", "mpeg", "wmv", "flv", "3gp", "ogv", "divx"
@@ -38,6 +45,16 @@ object M3uParser {
 
     fun parse(text: String): M3uResult {
         val entries = ArrayList<M3uEntry>()
+        val epgUrl = parseStream(ByteArrayInputStream(text.toByteArray(Charsets.UTF_8))) { entries.add(it) }
+        return M3uResult(entries, epgUrl)
+    }
+
+    /**
+     * Streams an M3U/M3U8 playlist line by line without loading the whole file or entry list into RAM.
+     * Caller owns [input]. Returns the `x-tvg-url` / `url-tvg` header attribute if present.
+     */
+    fun parseStream(input: InputStream, onEntry: (M3uEntry) -> Unit): String {
+        val reader = BufferedReader(InputStreamReader(input, Charsets.UTF_8), 64 * 1024)
         var epgUrl = ""
 
         var pendingDuration = -1
@@ -51,15 +68,17 @@ object M3uParser {
         var pendingManifestType = ""
         var hasExtInf = false
 
-        val lines = text.replace("\r\n", "\n").replace('\r', '\n').split('\n')
-
-        for (rawLine in lines) {
+        while (true) {
+            val rawLine = reader.readLine() ?: break
             val line = rawLine.trim().trimStart('\uFEFF')
             if (line.isEmpty()) continue
 
             when {
                 line.startsWith("#EXTM3U", ignoreCase = true) -> {
-                    epgUrl = readAttr(line, "x-tvg-url").ifBlank { readAttr(line, "url-tvg") }
+                    epgUrl = X_TVG_URL_REGEX.find(line)?.groupValues?.get(1)
+                        ?.ifBlank { null }
+                        ?: URL_TVG_REGEX.find(line)?.groupValues?.get(1)
+                        ?: ""
                     pendingAttrs = emptyMap()
                 }
 
@@ -122,9 +141,9 @@ object M3uParser {
                     // A URL line.
                     if (!hasExtInf) {
                         // Bare URL list without #EXTINF: still useful.
-                        entries.add(buildEntry(url = line, name = "", attrs = emptyMap(), group = "", duration = -1, ua = "", ref = ""))
+                        onEntry(buildEntry(url = line, name = "", attrs = emptyMap(), group = "", duration = -1, ua = "", ref = ""))
                     } else {
-                        entries.add(
+                        onEntry(
                             buildEntry(
                                 line, pendingName, pendingAttrs, pendingGroup, pendingDuration,
                                 pendingUa, pendingReferer, pendingDrmType, pendingDrmKey, pendingManifestType
@@ -144,7 +163,7 @@ object M3uParser {
                 }
             }
         }
-        return M3uResult(entries, epgUrl)
+        return epgUrl
     }
 
     private fun buildEntry(
@@ -220,11 +239,6 @@ object M3uParser {
             map[m.groupValues[1].lowercase()] = m.groupValues[2]
         }
         return map
-    }
-
-    private fun readAttr(line: String, name: String): String {
-        val m = Regex("$name=\"([^\"]*)\"").find(line)
-        return m?.groupValues?.get(1) ?: ""
     }
 
     /** Splits a "Show S01E02" style title into (series, season, episode). Returns null when not matched. */

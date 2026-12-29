@@ -250,6 +250,53 @@ class RepositorySyncTest {
     }
 
     @Test
+    fun m3uStreamingUrlSyncHandlesBatchesDuplicatesAndResync() = runBlocking {
+        val sb = StringBuilder("#EXTM3U x-tvg-url=\"http://example.invalid/epg.xml\"\n")
+        // 120 live channels (crosses two 50-row INSERT_BATCH_SIZE boundaries + 20-row tail flush)
+        for (i in 1..120) {
+            sb.append("#EXTINF:-1 tvg-id=\"c$i\" group-title=\"G${i % 4}\",Live $i\n")
+            // Intentional duplicate URL for channels 5 and 6 to verify unique streamId dedup
+            val u = if (i == 6) "http://example.com/live/5.ts" else "http://example.com/live/$i.ts"
+            sb.append("$u\n")
+        }
+        // 53 movies (crosses 50-row batch boundary + 3-row tail flush)
+        for (i in 1..53) {
+            sb.append("#EXTINF:-1 group-title=\"Movies\",Movie $i\nhttp://example.com/movie/$i.mp4\n")
+        }
+        // 2 series episodes
+        sb.append("#EXTINF:-1 group-title=\"Series\",Alpha S01E01\nhttp://example.com/series/a1.mkv\n")
+        sb.append("#EXTINF:-1 group-title=\"Series\",Alpha S01E02\nhttp://example.com/series/a2.mkv\n")
+
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse =
+                MockResponse().setResponseCode(200).setBody(sb.toString())
+        }
+
+        val profile = repo.importM3uUrl("Streamed M3U", baseUrl() + "/list.m3u").getOrThrow()
+        assertEquals("http://example.invalid/epg.xml", profile.epgUrl)
+
+        val first = repo.sync(profile.id, includeEpg = false) as SyncState.Done
+        assertEquals(120, first.live)
+        assertEquals(53, first.movies)
+        assertEquals(1, first.series)
+        assertEquals(120, db.liveDao().count(profile.id))
+        assertEquals(53, db.movieDao().count(profile.id))
+        assertEquals(1, db.seriesDao().count(profile.id))
+        val dupId = "m3u:${"http://example.com/live/5.ts".hashCode()}"
+        assertEquals("Live 5", db.liveDao().byStreamId(profile.id, dupId)?.name)
+        assertEquals("Live 6", db.liveDao().byStreamId(profile.id, "${dupId}_5")?.name)
+        val seriesId = db.seriesDao().recentAll(profile.id, 1).first().seriesId
+        assertEquals(2, db.episodeDao().list(profile.id, seriesId).size)
+
+        // Re-sync must not duplicate episodes or lose rows
+        val second = repo.sync(profile.id, includeEpg = false) as SyncState.Done
+        assertEquals(120, second.live)
+        assertEquals(53, second.movies)
+        assertEquals(1, second.series)
+        assertEquals(2, db.episodeDao().list(profile.id, seriesId).size)
+    }
+
+    @Test
     fun deletingProfileClearsContent() = runBlocking {
         val profile = repo.loginXtream("temp", baseUrl(), "user", "pass").getOrThrow()
         repo.sync(profile.id, includeEpg = true)

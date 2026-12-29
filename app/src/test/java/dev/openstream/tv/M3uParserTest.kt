@@ -223,4 +223,21 @@ class M3uParserTest {
         assertEquals(500, res.entries.size)
         assertTrue(res.entries.all { it.kind == "live" })
     }
+
+    @Test
+    fun parseStreamHandlesBomCrlfDrmAndHeaderFallback() {
+        val raw = "\uFEFF#EXTM3U x-tvg-url=\"\" url-tvg=\"https://epg.example/guide.xml.gz\"\r\n" +
+            "#EXTINF:-1 tvg-id=\"ch1\" group-title=\"DRM\",Test ClearKey\r" +
+            "#KODIPROP:inputstream.adaptive.license_type=org.w3.clearkey\r\n" +
+            "#KODIPROP:inputstream.adaptive.license_key=00112233445566778899aabbccddeeff:ffeeddccbbaa99887766554433221100\r\n" +
+            "#KODIPROP:inputstream.adaptive.manifest_type=mpd\r\n" +
+            "https://cdn.example/live.mpd\r\n"
+        val items = ArrayList<dev.openstream.tv.data.api.M3uEntry>()
+        val epg = M3uParser.parseStream(raw.byteInputStream(Charsets.UTF_8)) { items.add(it) }
+        assertEquals("https://epg.example/guide.xml.gz", epg)
+        assertEquals(1, items.size)
+        assertEquals("Test ClearKey", items[0].name)
+        assertEquals("org.w3.clearkey", items[0].drmType)
+        assertEquals("mpd", items[0].manifestType)
+    }
 }
