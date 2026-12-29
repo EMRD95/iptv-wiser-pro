@@ -172,8 +172,9 @@ class ContentRepository(
         epgUrl: String = ""
     ): Result<ProfileEntity> = withContext(Dispatchers.IO) {
         try {
-            val parsed = M3uParser.parse(content)
-            if (parsed.entries.isEmpty()) {
+            var count = 0
+            val parsedEpg = M3uParser.parseStream(content.byteInputStream(Charsets.UTF_8)) { count++ }
+            if (count == 0) {
                 return@withContext Result.failure(IllegalStateException("empty_playlist"))
             }
             val profileId = db.profileDao().insert(
@@ -181,7 +182,7 @@ class ContentRepository(
                     name = name.ifBlank { "M3U playlist" },
                     type = "m3u",
                     m3uUrl = sourceLabel,
-                    epgUrl = epgUrl.ifBlank { parsed.epgUrl },
+                    epgUrl = epgUrl.ifBlank { parsedEpg },
                     status = "Active"
                 )
             )
@@ -198,10 +199,33 @@ class ContentRepository(
         url: String,
         epgUrl: String = ""
     ): Result<ProfileEntity> = withContext(Dispatchers.IO) {
+        val tmp = File(m3uDir, "tmp_import_${System.nanoTime()}.m3u")
         try {
-            val text = downloadText(url)
-            importM3uText(name.ifBlank { hostOf(url) }, text, url, epgUrl)
+            downloadToFile(url, tmp)
+            var count = 0
+            val parsedEpg = tmp.inputStream().use { M3uParser.parseStream(it) { count++ } }
+            if (count == 0) {
+                tmp.delete()
+                return@withContext Result.failure(IllegalStateException("empty_playlist"))
+            }
+            val profileId = db.profileDao().insert(
+                ProfileEntity(
+                    name = name.ifBlank { hostOf(url) },
+                    type = "m3u",
+                    m3uUrl = url,
+                    epgUrl = epgUrl.ifBlank { parsedEpg },
+                    status = "Active"
+                )
+            )
+            val dest = File(m3uDir, "profile_$profileId.m3u")
+            if (!tmp.renameTo(dest)) {
+                tmp.copyTo(dest, overwrite = true)
+                tmp.delete()
+            }
+            val profile = db.profileDao().byId(profileId)
+            Result.success(profile ?: error("insert failed"))
         } catch (e: Exception) {
+            tmp.delete()
             Result.failure(e)
         }
     }
@@ -839,129 +863,375 @@ class ContentRepository(
 
     private suspend fun syncM3u(profile: ProfileEntity): Triple<Int, Int, Int> {
         _syncState.value = SyncState.Running("Reading playlist")
-        val text = File(m3uDir, "profile_${profile.id}.m3u").let {
-            if (it.exists()) it.readText() else downloadText(profile.m3uUrl)
-        }
-        val parsed = M3uParser.parse(text)
-
-        val liveEntries = parsed.entries.filter { it.kind == "live" }
-        val movieEntries = parsed.entries.filter { it.kind == "movie" }
-        val seriesEntries = parsed.entries.filter { it.kind == "series" }
-
-        db.liveDao().clearStreams(profile.id)
-        db.liveDao().clearCategories(profile.id)
-        db.movieDao().clearStreams(profile.id)
-        db.movieDao().clearCategories(profile.id)
-        db.seriesDao().clearStreams(profile.id)
-        db.seriesDao().clearCategories(profile.id)
-
-        _syncState.value = SyncState.Running("Live channels")
-        val liveGroups = liveEntries.groupBy { it.group }
-        val liveCats = liveGroups.keys.mapIndexed { i, g ->
-            LiveCategoryEntity(profileId = profile.id, categoryId = "m3u:$g", name = g, position = i, restricted = isAdultName(g))
-        }
-        db.liveDao().insertCategories(liveCats)
-        prefs.saveCategoryDefaultOrder(profile.id, "live", liveCats.map { it.categoryId })
-        val liveStreams = ArrayList<LiveStreamEntity>(liveEntries.size)
-        val seenLiveIds = HashSet<String>(liveEntries.size)
-        liveEntries.forEachIndexed { i, e ->
-            val baseId = "m3u:${e.url.hashCode()}"
-            val uniqueId = if (seenLiveIds.add(baseId)) baseId else "${baseId}_$i"
-            liveStreams.add(
-                LiveStreamEntity(
-                    profileId = profile.id,
-                    streamId = uniqueId,
-                    name = e.name,
-                    icon = e.logo,
-                    epgChannelId = e.tvgId,
-                    categoryId = "m3u:${e.group}",
-                    num = i + 1,
-                    url = e.url,
-                    isAdult = isAdultName(e.name) || isAdultName(e.group),
-                    position = i,
-                    drmType = e.drmType,
-                    drmKey = e.drmKey,
-                    manifestType = e.manifestType,
-                    userAgent = e.userAgent,
-                    referer = e.referer
-                )
-            )
-        }
-        chunked(liveStreams, 400) { db.liveDao().insertStreams(it) }
-
-        _syncState.value = SyncState.Running("Movies")
-        val movieGroups = movieEntries.groupBy { it.group }
-        val movieCats = movieGroups.keys.mapIndexed { i, g ->
-            MovieCategoryEntity(profileId = profile.id, categoryId = "m3u:$g", name = g, position = i, restricted = isAdultName(g))
-        }
-        db.movieDao().insertCategories(movieCats)
-        prefs.saveCategoryDefaultOrder(profile.id, "movie", movieCats.map { it.categoryId })
-        val movies = ArrayList<MovieStreamEntity>(movieEntries.size)
-        movieEntries.forEachIndexed { i, e ->
-            movies.add(
-                MovieStreamEntity(
-                    profileId = profile.id,
-                    streamId = "m3u:${e.url.hashCode()}",
-                    name = e.name,
-                    icon = e.logo,
-                    categoryId = "m3u:${e.group}",
-                    containerExtension = e.containerExtension.ifBlank { "mp4" },
-                    num = i,
-                    url = e.url,
-                    isAdult = isAdultName(e.name) || isAdultName(e.group)
-                )
-            )
-        }
-        chunked(movies, 400) { db.movieDao().insertStreams(it) }
-
-        _syncState.value = SyncState.Running("Series")
-        val seriesGroups = seriesEntries.groupBy { M3uParser.parseSeriesEpisode(it.name)?.first ?: it.name }
-        val seriesCats = seriesGroups.keys.mapIndexed { i, g ->
-            SeriesCategoryEntity(profileId = profile.id, categoryId = "m3u:$g", name = g.ifBlank { "Series" }, position = i, restricted = isAdultName(g))
-        }
-        db.seriesDao().insertCategories(seriesCats)
-        prefs.saveCategoryDefaultOrder(profile.id, "series", seriesCats.map { it.categoryId })
-        val seriesList = ArrayList<SeriesStreamEntity>()
-        val episodes = ArrayList<EpisodeEntity>()
-        var idx = 0
-        for ((seriesName, eps) in seriesGroups) {
-            val first = eps.firstOrNull() ?: continue
-            val pe = eps.firstNotNullOfOrNull { M3uParser.parseSeriesEpisode(it.name) }
-            val seriesId = "m3u:${seriesName.hashCode()}"
-            seriesList.add(
-                SeriesStreamEntity(
-                    profileId = profile.id,
-                    seriesId = seriesId,
-                    name = seriesName,
-                    cover = first.logo,
-                    categoryId = "m3u:${first.group}",
-                    plot = "",
-                    num = idx,
-                    url = first.url,
-                    isAdult = isAdultName(seriesName)
-                )
-            )
-            for (e in eps) {
-                val parsedEp = M3uParser.parseSeriesEpisode(e.name)
-                episodes.add(
-                    EpisodeEntity(
-                        profileId = profile.id,
-                        seriesId = seriesId,
-                        season = parsedEp?.second ?: 1,
-                        episode = parsedEp?.third ?: 0,
-                        episodeId = e.url.hashCode().toString(),
-                        title = e.name,
-                        containerExtension = e.containerExtension.ifBlank { "mp4" },
-                        url = e.url
-                    )
-                )
+        val cached = File(m3uDir, "profile_${profile.id}.m3u")
+        if (!cached.exists()) {
+            val tmp = File(m3uDir, "tmp_sync_${profile.id}_${System.nanoTime()}.m3u")
+            try {
+                downloadToFile(profile.m3uUrl, tmp)
+                if (!tmp.renameTo(cached)) {
+                    tmp.copyTo(cached, overwrite = true)
+                    tmp.delete()
+                }
+            } finally {
+                if (tmp.exists()) tmp.delete()
             }
-            idx++
         }
-        chunked(seriesList, 400) { db.seriesDao().insertStreams(it) }
-        chunked(episodes, 400) { db.episodeDao().insertAll(it) }
 
-        return Triple(liveEntries.size, movieEntries.size, seriesList.size)
+        val liveGroups = LinkedHashSet<String>()
+        val movieGroups = LinkedHashSet<String>()
+        val seriesGroups = LinkedHashSet<String>()
+        var liveCount = 0
+        var movieCount = 0
+        var seriesCount = 0
+
+        db.withTransaction {
+            val sqlDb = db.openHelper.writableDatabase
+            val liveSole = !hasOtherProfileRows(sqlDb, "live_streams", profile.id)
+            val movieSole = !hasOtherProfileRows(sqlDb, "movie_streams", profile.id)
+            val seriesSole = !hasOtherProfileRows(sqlDb, "series_streams", profile.id)
+
+            if (liveSole) {
+                sqlDb.execSQL("DELETE FROM live_streams")
+                sqlDb.execSQL("DROP INDEX IF EXISTS `index_live_streams_profileId_categoryId_streamId`")
+                sqlDb.execSQL("DROP INDEX IF EXISTS `index_live_streams_profileId_name`")
+            } else {
+                db.liveDao().clearStreams(profile.id)
+            }
+            if (movieSole) {
+                sqlDb.execSQL("DELETE FROM movie_streams")
+                sqlDb.execSQL("DROP INDEX IF EXISTS `index_movie_streams_profileId_categoryId_streamId`")
+                sqlDb.execSQL("DROP INDEX IF EXISTS `index_movie_streams_profileId_name`")
+            } else {
+                db.movieDao().clearStreams(profile.id)
+            }
+            if (seriesSole) {
+                sqlDb.execSQL("DELETE FROM series_streams")
+                sqlDb.execSQL("DROP INDEX IF EXISTS `index_series_streams_profileId_categoryId_seriesId`")
+                sqlDb.execSQL("DROP INDEX IF EXISTS `index_series_streams_profileId_name`")
+            } else {
+                db.seriesDao().clearStreams(profile.id)
+            }
+            db.liveDao().clearCategories(profile.id)
+            db.movieDao().clearCategories(profile.id)
+            db.seriesDao().clearCategories(profile.id)
+            db.episodeDao().clearAll(profile.id)
+
+            val liveStmt = sqlDb.compileStatement(
+                "INSERT INTO live_streams (profileId, streamId, name, icon, epgChannelId, categoryId, num, tvArchive, tvArchiveDuration, added, url, isAdult, position, drmType, drmKey, manifestType, userAgent, referer) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+            )
+            val liveBatch = sqlDb.compileStatement(
+                "INSERT INTO live_streams (profileId, streamId, name, icon, epgChannelId, categoryId, num, tvArchive, tvArchiveDuration, added, url, isAdult, position, drmType, drmKey, manifestType, userAgent, referer) VALUES $LIVE_BATCH_PLACEHOLDERS"
+            )
+            val movieStmt = sqlDb.compileStatement(
+                "INSERT INTO movie_streams (profileId, streamId, name, icon, categoryId, containerExtension, rating, added, tmdbId, num, url, isAdult) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)"
+            )
+            val movieBatch = sqlDb.compileStatement(
+                "INSERT INTO movie_streams (profileId, streamId, name, icon, categoryId, containerExtension, rating, added, tmdbId, num, url, isAdult) VALUES $MOVIE_BATCH_PLACEHOLDERS"
+            )
+            val seriesStmt = sqlDb.compileStatement(
+                "INSERT INTO series_streams (profileId, seriesId, name, cover, categoryId, plot, `cast`, director, genre, releaseDate, lastModified, rating, backdrop, youtubeTrailer, episodeRunTime, tmdbId, num, url, isAdult) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+            )
+            val seriesBatch = sqlDb.compileStatement(
+                "INSERT INTO series_streams (profileId, seriesId, name, cover, categoryId, plot, `cast`, director, genre, releaseDate, lastModified, rating, backdrop, youtubeTrailer, episodeRunTime, tmdbId, num, url, isAdult) VALUES $SERIES_BATCH_PLACEHOLDERS"
+            )
+            val epStmt = sqlDb.compileStatement(
+                "INSERT INTO episodes (profileId, seriesId, season, episode, episodeId, title, containerExtension, durationSecs, plot, icon, rating, url) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)"
+            )
+
+            // Fixed 50-slot ring buffers for tail flushing (matches syncXtream memory profile).
+            val liveTailIds = Array(INSERT_BATCH_SIZE) { "" }
+            val liveTailNames = Array(INSERT_BATCH_SIZE) { "" }
+            val liveTailIcons = Array(INSERT_BATCH_SIZE) { "" }
+            val liveTailEpg = Array(INSERT_BATCH_SIZE) { "" }
+            val liveTailCats = Array(INSERT_BATCH_SIZE) { "" }
+            val liveTailUrls = Array(INSERT_BATCH_SIZE) { "" }
+            val liveTailAdult = BooleanArray(INSERT_BATCH_SIZE)
+            val liveTailPos = IntArray(INSERT_BATCH_SIZE)
+            val liveTailDrmType = Array(INSERT_BATCH_SIZE) { "" }
+            val liveTailDrmKey = Array(INSERT_BATCH_SIZE) { "" }
+            val liveTailManifest = Array(INSERT_BATCH_SIZE) { "" }
+            val liveTailUa = Array(INSERT_BATCH_SIZE) { "" }
+            val liveTailRef = Array(INSERT_BATCH_SIZE) { "" }
+
+            val movTailIds = Array(INSERT_BATCH_SIZE) { "" }
+            val movTailNames = Array(INSERT_BATCH_SIZE) { "" }
+            val movTailIcons = Array(INSERT_BATCH_SIZE) { "" }
+            val movTailCats = Array(INSERT_BATCH_SIZE) { "" }
+            val movTailExts = Array(INSERT_BATCH_SIZE) { "" }
+            val movTailUrls = Array(INSERT_BATCH_SIZE) { "" }
+            val movTailAdult = BooleanArray(INSERT_BATCH_SIZE)
+            val movTailNum = IntArray(INSERT_BATCH_SIZE)
+
+            val serTailIds = Array(INSERT_BATCH_SIZE) { "" }
+            val serTailNames = Array(INSERT_BATCH_SIZE) { "" }
+            val serTailCovers = Array(INSERT_BATCH_SIZE) { "" }
+            val serTailCats = Array(INSERT_BATCH_SIZE) { "" }
+            val serTailUrls = Array(INSERT_BATCH_SIZE) { "" }
+            val serTailAdult = BooleanArray(INSERT_BATCH_SIZE)
+            val serTailNum = IntArray(INSERT_BATCH_SIZE)
+
+            val seenLiveIds = HashSet<String>()
+            val seenSeriesIds = HashSet<String>()
+            var liveIdx = 0
+            var movIdx = 0
+            var serIdx = 0
+
+            try {
+                cached.inputStream().use { input ->
+                    M3uParser.parseStream(input) { e ->
+                        when (e.kind) {
+                            "live" -> {
+                                liveGroups.add(e.group)
+                                val baseId = "m3u:${e.url.hashCode()}"
+                                val uniqueId = if (seenLiveIds.add(baseId)) baseId else "${baseId}_$liveCount"
+                                val catId = "m3u:${e.group}"
+                                val adult = isAdultName(e.name) || isAdultName(e.group)
+                                val b = liveIdx * LIVE_COLS
+                                liveBatch.bindLong(b + 1, profile.id)
+                                liveBatch.bindString(b + 2, uniqueId)
+                                liveBatch.bindString(b + 3, e.name)
+                                liveBatch.bindString(b + 4, e.logo)
+                                liveBatch.bindString(b + 5, e.tvgId)
+                                liveBatch.bindString(b + 6, catId)
+                                liveBatch.bindLong(b + 7, (liveCount + 1).toLong())
+                                liveBatch.bindLong(b + 8, 0L)
+                                liveBatch.bindLong(b + 9, 0L)
+                                liveBatch.bindString(b + 10, "")
+                                liveBatch.bindString(b + 11, e.url)
+                                liveBatch.bindLong(b + 12, if (adult) 1L else 0L)
+                                liveBatch.bindLong(b + 13, liveCount.toLong())
+                                liveBatch.bindString(b + 14, e.drmType)
+                                liveBatch.bindString(b + 15, e.drmKey)
+                                liveBatch.bindString(b + 16, e.manifestType)
+                                liveBatch.bindString(b + 17, e.userAgent)
+                                liveBatch.bindString(b + 18, e.referer)
+                                liveTailIds[liveIdx] = uniqueId
+                                liveTailNames[liveIdx] = e.name
+                                liveTailIcons[liveIdx] = e.logo
+                                liveTailEpg[liveIdx] = e.tvgId
+                                liveTailCats[liveIdx] = catId
+                                liveTailUrls[liveIdx] = e.url
+                                liveTailAdult[liveIdx] = adult
+                                liveTailPos[liveIdx] = liveCount
+                                liveTailDrmType[liveIdx] = e.drmType
+                                liveTailDrmKey[liveIdx] = e.drmKey
+                                liveTailManifest[liveIdx] = e.manifestType
+                                liveTailUa[liveIdx] = e.userAgent
+                                liveTailRef[liveIdx] = e.referer
+                                liveIdx++
+                                liveCount++
+                                if (liveIdx == INSERT_BATCH_SIZE) {
+                                    liveBatch.execute()
+                                    liveIdx = 0
+                                }
+                                if ((liveCount and 4095) == 0) {
+                                    _syncState.value = SyncState.Running(
+                                        "Live channels",
+                                        current = liveCount,
+                                        step = "live",
+                                        liveCount = liveCount,
+                                        moviesCount = movieCount,
+                                        seriesCount = seriesCount
+                                    )
+                                }
+                            }
+                            "movie" -> {
+                                movieGroups.add(e.group)
+                                val streamId = "m3u:${e.url.hashCode()}"
+                                val catId = "m3u:${e.group}"
+                                val ext = e.containerExtension.ifBlank { "mp4" }
+                                val adult = isAdultName(e.name) || isAdultName(e.group)
+                                val b = movIdx * MOVIE_COLS
+                                movieBatch.bindLong(b + 1, profile.id)
+                                movieBatch.bindString(b + 2, streamId)
+                                movieBatch.bindString(b + 3, e.name)
+                                movieBatch.bindString(b + 4, e.logo)
+                                movieBatch.bindString(b + 5, catId)
+                                movieBatch.bindString(b + 6, ext)
+                                movieBatch.bindString(b + 7, "")
+                                movieBatch.bindString(b + 8, "")
+                                movieBatch.bindString(b + 9, "")
+                                movieBatch.bindLong(b + 10, movieCount.toLong())
+                                movieBatch.bindString(b + 11, e.url)
+                                movieBatch.bindLong(b + 12, if (adult) 1L else 0L)
+                                movTailIds[movIdx] = streamId
+                                movTailNames[movIdx] = e.name
+                                movTailIcons[movIdx] = e.logo
+                                movTailCats[movIdx] = catId
+                                movTailExts[movIdx] = ext
+                                movTailUrls[movIdx] = e.url
+                                movTailAdult[movIdx] = adult
+                                movTailNum[movIdx] = movieCount
+                                movIdx++
+                                movieCount++
+                                if (movIdx == INSERT_BATCH_SIZE) {
+                                    movieBatch.execute()
+                                    movIdx = 0
+                                }
+                            }
+                            "series" -> {
+                                val parsedEp = M3uParser.parseSeriesEpisode(e.name)
+                                val seriesName = parsedEp?.first ?: e.name
+                                val seriesId = "m3u:${seriesName.hashCode()}"
+                                if (seenSeriesIds.add(seriesId)) {
+                                    seriesGroups.add(seriesName)
+                                    val catId = "m3u:${e.group}"
+                                    val adult = isAdultName(seriesName)
+                                    val b = serIdx * SERIES_COLS
+                                    seriesBatch.bindLong(b + 1, profile.id)
+                                    seriesBatch.bindString(b + 2, seriesId)
+                                    seriesBatch.bindString(b + 3, seriesName)
+                                    seriesBatch.bindString(b + 4, e.logo)
+                                    seriesBatch.bindString(b + 5, catId)
+                                    seriesBatch.bindString(b + 6, "")
+                                    seriesBatch.bindString(b + 7, "")
+                                    seriesBatch.bindString(b + 8, "")
+                                    seriesBatch.bindString(b + 9, "")
+                                    seriesBatch.bindString(b + 10, "")
+                                    seriesBatch.bindString(b + 11, "")
+                                    seriesBatch.bindString(b + 12, "")
+                                    seriesBatch.bindString(b + 13, "")
+                                    seriesBatch.bindString(b + 14, "")
+                                    seriesBatch.bindString(b + 15, "")
+                                    seriesBatch.bindString(b + 16, "")
+                                    seriesBatch.bindLong(b + 17, seriesCount.toLong())
+                                    seriesBatch.bindString(b + 18, e.url)
+                                    seriesBatch.bindLong(b + 19, if (adult) 1L else 0L)
+                                    serTailIds[serIdx] = seriesId
+                                    serTailNames[serIdx] = seriesName
+                                    serTailCovers[serIdx] = e.logo
+                                    serTailCats[serIdx] = catId
+                                    serTailUrls[serIdx] = e.url
+                                    serTailAdult[serIdx] = adult
+                                    serTailNum[serIdx] = seriesCount
+                                    serIdx++
+                                    seriesCount++
+                                    if (serIdx == INSERT_BATCH_SIZE) {
+                                        seriesBatch.execute()
+                                        serIdx = 0
+                                    }
+                                }
+                                epStmt.bindLong(1, profile.id)
+                                epStmt.bindString(2, seriesId)
+                                epStmt.bindLong(3, (parsedEp?.second ?: 1).toLong())
+                                epStmt.bindLong(4, (parsedEp?.third ?: 0).toLong())
+                                epStmt.bindString(5, e.url.hashCode().toString())
+                                epStmt.bindString(6, e.name)
+                                epStmt.bindString(7, e.containerExtension.ifBlank { "mp4" })
+                                epStmt.bindLong(8, 0L)
+                                epStmt.bindString(9, "")
+                                epStmt.bindString(10, "")
+                                epStmt.bindString(11, "")
+                                epStmt.bindString(12, e.url)
+                                epStmt.execute()
+                            }
+                        }
+                    }
+                }
+                for (i in 0 until liveIdx) {
+                    liveStmt.bindLong(1, profile.id)
+                    liveStmt.bindString(2, liveTailIds[i])
+                    liveStmt.bindString(3, liveTailNames[i])
+                    liveStmt.bindString(4, liveTailIcons[i])
+                    liveStmt.bindString(5, liveTailEpg[i])
+                    liveStmt.bindString(6, liveTailCats[i])
+                    liveStmt.bindLong(7, (liveTailPos[i] + 1).toLong())
+                    liveStmt.bindLong(8, 0L)
+                    liveStmt.bindLong(9, 0L)
+                    liveStmt.bindString(10, "")
+                    liveStmt.bindString(11, liveTailUrls[i])
+                    liveStmt.bindLong(12, if (liveTailAdult[i]) 1L else 0L)
+                    liveStmt.bindLong(13, liveTailPos[i].toLong())
+                    liveStmt.bindString(14, liveTailDrmType[i])
+                    liveStmt.bindString(15, liveTailDrmKey[i])
+                    liveStmt.bindString(16, liveTailManifest[i])
+                    liveStmt.bindString(17, liveTailUa[i])
+                    liveStmt.bindString(18, liveTailRef[i])
+                    liveStmt.execute()
+                }
+                for (i in 0 until movIdx) {
+                    movieStmt.bindLong(1, profile.id)
+                    movieStmt.bindString(2, movTailIds[i])
+                    movieStmt.bindString(3, movTailNames[i])
+                    movieStmt.bindString(4, movTailIcons[i])
+                    movieStmt.bindString(5, movTailCats[i])
+                    movieStmt.bindString(6, movTailExts[i])
+                    movieStmt.bindString(7, "")
+                    movieStmt.bindString(8, "")
+                    movieStmt.bindString(9, "")
+                    movieStmt.bindLong(10, movTailNum[i].toLong())
+                    movieStmt.bindString(11, movTailUrls[i])
+                    movieStmt.bindLong(12, if (movTailAdult[i]) 1L else 0L)
+                    movieStmt.execute()
+                }
+                for (i in 0 until serIdx) {
+                    seriesStmt.bindLong(1, profile.id)
+                    seriesStmt.bindString(2, serTailIds[i])
+                    seriesStmt.bindString(3, serTailNames[i])
+                    seriesStmt.bindString(4, serTailCovers[i])
+                    seriesStmt.bindString(5, serTailCats[i])
+                    seriesStmt.bindString(6, "")
+                    seriesStmt.bindString(7, "")
+                    seriesStmt.bindString(8, "")
+                    seriesStmt.bindString(9, "")
+                    seriesStmt.bindString(10, "")
+                    seriesStmt.bindString(11, "")
+                    seriesStmt.bindString(12, "")
+                    seriesStmt.bindString(13, "")
+                    seriesStmt.bindString(14, "")
+                    seriesStmt.bindString(15, "")
+                    seriesStmt.bindString(16, "")
+                    seriesStmt.bindLong(17, serTailNum[i].toLong())
+                    seriesStmt.bindString(18, serTailUrls[i])
+                    seriesStmt.bindLong(19, if (serTailAdult[i]) 1L else 0L)
+                    seriesStmt.execute()
+                }
+                if (liveSole) {
+                    sqlDb.execSQL("CREATE INDEX IF NOT EXISTS `index_live_streams_profileId_categoryId_streamId` ON `live_streams` (`profileId`, `categoryId`, `streamId`)")
+                    sqlDb.execSQL("CREATE INDEX IF NOT EXISTS `index_live_streams_profileId_name` ON `live_streams` (`profileId`, `name`)")
+                }
+                if (movieSole) {
+                    sqlDb.execSQL("CREATE INDEX IF NOT EXISTS `index_movie_streams_profileId_categoryId_streamId` ON `movie_streams` (`profileId`, `categoryId`, `streamId`)")
+                    sqlDb.execSQL("CREATE INDEX IF NOT EXISTS `index_movie_streams_profileId_name` ON `movie_streams` (`profileId`, `name`)")
+                }
+                if (seriesSole) {
+                    sqlDb.execSQL("CREATE INDEX IF NOT EXISTS `index_series_streams_profileId_categoryId_seriesId` ON `series_streams` (`profileId`, `categoryId`, `seriesId`)")
+                    sqlDb.execSQL("CREATE INDEX IF NOT EXISTS `index_series_streams_profileId_name` ON `series_streams` (`profileId`, `name`)")
+                }
+            } finally {
+                liveBatch.close()
+                liveStmt.close()
+                movieBatch.close()
+                movieStmt.close()
+                seriesBatch.close()
+                seriesStmt.close()
+                epStmt.close()
+            }
+
+            if (liveGroups.isNotEmpty()) {
+                val liveCats = liveGroups.mapIndexed { i, g ->
+                    LiveCategoryEntity(profileId = profile.id, categoryId = "m3u:$g", name = g, position = i, restricted = isAdultName(g))
+                }
+                chunked(liveCats, 300) { db.liveDao().insertCategories(it) }
+                prefs.saveCategoryDefaultOrder(profile.id, "live", liveCats.map { it.categoryId })
+            }
+            if (movieGroups.isNotEmpty()) {
+                val movieCats = movieGroups.mapIndexed { i, g ->
+                    MovieCategoryEntity(profileId = profile.id, categoryId = "m3u:$g", name = g, position = i, restricted = isAdultName(g))
+                }
+                chunked(movieCats, 300) { db.movieDao().insertCategories(it) }
+                prefs.saveCategoryDefaultOrder(profile.id, "movie", movieCats.map { it.categoryId })
+            }
+            if (seriesGroups.isNotEmpty()) {
+                val seriesCats = seriesGroups.mapIndexed { i, g ->
+                    SeriesCategoryEntity(profileId = profile.id, categoryId = "m3u:$g", name = g.ifBlank { "Series" }, position = i, restricted = isAdultName(g))
+                }
+                chunked(seriesCats, 300) { db.seriesDao().insertCategories(it) }
+                prefs.saveCategoryDefaultOrder(profile.id, "series", seriesCats.map { it.categoryId })
+            }
+        }
+
+        return Triple(liveCount, movieCount, seriesCount)
     }
 
     // -----------------------------------------------------------------------
@@ -1073,26 +1343,12 @@ class ContentRepository(
         throw lastError ?: IOException("HTTP error")
     }
 
-    private fun downloadText(url: String): String {
-        val customUa = prefs.userAgent.trim()
-        val uas = if (customUa.isNotBlank()) listOf(customUa)
-            else (listOf(XtreamClient.DEFAULT_USER_AGENT) + XtreamClient.FALLBACK_USER_AGENTS).distinct()
-        var lastError: IOException? = null
-        for (ua in uas) {
-            val req = Request.Builder().url(url)
-                .header("User-Agent", ua)
-                .header("Accept", "*/*")
-                .build()
-            http.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    lastError = IOException("HTTP ${resp.code}")
-                    if (resp.code == 403 || resp.code == 404 || resp.code == 406) return@use
-                    throw lastError!!
-                }
-                return resp.body?.string() ?: ""
+    private fun downloadToFile(url: String, dest: File) {
+        openStream(url).use { input ->
+            dest.outputStream().buffered(64 * 1024).use { out ->
+                input.copyTo(out, bufferSize = 64 * 1024)
             }
         }
-        throw lastError ?: IOException("HTTP error")
     }
 
     // -----------------------------------------------------------------------
