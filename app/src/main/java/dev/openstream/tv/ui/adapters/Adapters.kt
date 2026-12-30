@@ -756,7 +756,8 @@ class ProgramAdapter(
 data class EpisodeItem(
     val entity: EpisodeEntity,
     val progress: Int = 0,
-    val resumeMs: Long = 0
+    val resumeMs: Long = 0,
+    val completed: Boolean = false
 )
 
 class EpisodeAdapter(
@@ -791,13 +792,14 @@ class EpisodeAdapter(
                 error(R.drawable.bg_poster)
             }
         }
-        if (e.durationSecs > 0 && item.progress <= 0) {
+        if (e.durationSecs > 0 && item.progress <= 0 && !item.completed) {
             b.duration.visibility = View.VISIBLE
             b.duration.text = Format.durationHuman(e.durationSecs)
         } else b.duration.visibility = View.GONE
-        if (item.progress > 0) {
+        b.watchedBadge.visibility = if (item.completed) View.VISIBLE else View.GONE
+        if (item.completed || item.progress > 0) {
             b.progress.visibility = View.VISIBLE
-            b.progress.progress = item.progress.coerceIn(0, 100)
+            b.progress.progress = if (item.completed) 100 else item.progress.coerceIn(0, 100)
         } else b.progress.visibility = View.GONE
         b.episodeRoot.setOnClickListener { onClick(item) }
     }

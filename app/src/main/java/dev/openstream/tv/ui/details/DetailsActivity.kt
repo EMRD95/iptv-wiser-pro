@@ -51,11 +51,14 @@ class DetailsActivity : AppCompatActivity() {
     private var movie: MovieStreamEntity? = null
     private var series: SeriesStreamEntity? = null
     private var episodes: List<EpisodeEntity> = emptyList()
+    private var visibleEpisodes: List<EpisodeEntity> = emptyList()
     private var seasons: List<Int> = emptyList()
     private var selectedSeason: Int = 1
     private var favorite = false
     private var resumeMs = 0L
     private var continueEntity: dev.openstream.tv.data.db.ContinueWatchingEntity? = null
+    private var seriesHistory: Map<String, dev.openstream.tv.data.db.ContinueWatchingEntity> = emptyMap()
+    private var resumeTarget: SeriesResumeTarget? = null
     private var trailerUrl: String = ""
     private var backdropUrl: String = ""
 
@@ -288,38 +291,82 @@ class DetailsActivity : AppCompatActivity() {
                 ToastHelper.show(this@DetailsActivity, getString(R.string.details_series_empty))
                 return
             }
-            continueEntity?.let { c ->
-                if (seasons.contains(c.season)) selectedSeason = c.season
+            val history = db.continueDao().listForSeries(profileId, id)
+            val target = resolveSeriesResumeTarget(list, history)
+            if (target != null && seasons.contains(target.episode.season)) {
+                selectedSeason = target.episode.season
             }
             if (!seasons.contains(selectedSeason)) selectedSeason = seasons.first()
             val labels = seasons.map { getString(R.string.details_pick_season, it) }
             seasonAdapter?.submit(labels, seasons.indexOf(selectedSeason).coerceAtLeast(0))
-            showSeasonEpisodes()
             refreshContinue()
     }
 
     private fun showSeasonEpisodes() {
         val list = episodes.filter { it.season == selectedSeason }
-        val cont = continueEntity
+        visibleEpisodes = list
         val items = list.map { ep ->
-            val same = cont != null && cont.streamId == ep.episodeId && cont.durationMs > 0
-            val pct = if (same) ((cont!!.positionMs.toFloat() / cont.durationMs) * 100).toInt() else 0
-            EpisodeItem(ep, pct, if (same) cont!!.positionMs else 0L)
+            val h = seriesHistory[ep.episodeId]
+            val completed = h?.completed == true
+            val pct = when {
+                completed -> 100
+                h != null && h.durationMs > 0 -> ((h.positionMs.toFloat() / h.durationMs) * 100).toInt().coerceIn(1, 99)
+                else -> 0
+            }
+            EpisodeItem(ep, pct, if (h != null && !completed) h.positionMs else 0L, completed = completed)
         }
         episodeAdapter?.submit(items)
     }
 
     private suspend fun refreshContinue() {
-        continueEntity = when (kind) {
-            "movie" -> db.continueDao().find(profileId, "movie", id)
-            else -> db.continueDao().latestForSeries(profileId, id)
+        if (kind == "movie") {
+            val c = db.continueDao().find(profileId, "movie", id)
+            continueEntity = c
+            if (c != null && !c.completed && c.positionMs > 60_000L) {
+                resumeMs = c.positionMs
+                b.resumeBtn.visibility = View.VISIBLE
+                b.resumeBtn.text = getString(R.string.details_resume, Format.duration(c.positionMs))
+                b.playBtn.text = getString(R.string.details_start_over)
+                val focusOnTop = currentFocus == null || currentFocus === b.playBtn
+                if (focusOnTop) {
+                    b.resumeBtn.post {
+                        if (!isFinishing && b.resumeBtn.visibility == View.VISIBLE) {
+                            b.resumeBtn.requestFocus()
+                        }
+                    }
+                }
+            } else {
+                resumeMs = 0L
+                b.resumeBtn.visibility = View.GONE
+                b.playBtn.text = getString(R.string.details_play)
+            }
+            return
         }
-        val c = continueEntity
-        if (c != null && c.positionMs > 60_000L) {
-            resumeMs = c.positionMs
+
+        val prevTargetId = resumeTarget?.episode?.episodeId
+        val history = db.continueDao().listForSeries(profileId, id)
+        seriesHistory = history.associateBy { it.streamId }
+        continueEntity = history.maxByOrNull { it.updatedAt }
+        val target = resolveSeriesResumeTarget(episodes, history)
+        resumeTarget = target
+        if (target != null) {
+            resumeMs = target.resumeMs
             b.resumeBtn.visibility = View.VISIBLE
-            b.resumeBtn.text = getString(R.string.details_resume, Format.duration(c.positionMs))
+            b.resumeBtn.text = if (!target.isNextAfterCompleted && target.resumeMs > 60_000L) {
+                getString(
+                    R.string.details_resume_episode_at,
+                    target.episode.season,
+                    target.episode.episode,
+                    Format.duration(target.resumeMs)
+                )
+            } else {
+                getString(R.string.details_resume_episode, target.episode.season, target.episode.episode)
+            }
             b.playBtn.text = getString(R.string.details_start_over)
+            if (prevTargetId != target.episode.episodeId && seasons.contains(target.episode.season)) {
+                selectedSeason = target.episode.season
+                seasonAdapter?.setSelected(seasons.indexOf(selectedSeason).coerceAtLeast(0))
+            }
             val focusOnTop = currentFocus == null || currentFocus === b.playBtn
             if (focusOnTop) {
                 b.resumeBtn.post {
@@ -333,7 +380,7 @@ class DetailsActivity : AppCompatActivity() {
             b.resumeBtn.visibility = View.GONE
             b.playBtn.text = getString(R.string.details_play)
         }
-        if (kind == "series") showSeasonEpisodes()
+        showSeasonEpisodes()
     }
 
     private fun play() {
@@ -342,11 +389,9 @@ class DetailsActivity : AppCompatActivity() {
             Nav.playMovie(this, profileId, m, 0)
         } else {
             val s = series ?: return
-            val c = continueEntity
-            val ep = if (c != null) {
-                episodes.firstOrNull { it.episodeId == c.streamId }
-                    ?: episodes.firstOrNull { it.season == c.season && it.episode == c.episode }
-            } else episodes.firstOrNull { it.episode == 1 && it.season == seasons.firstOrNull() } ?: episodes.firstOrNull()
+            val ep = resumeTarget?.episode
+                ?: episodes.firstOrNull { it.episode == 1 && it.season == seasons.firstOrNull() }
+                ?: episodes.firstOrNull()
             if (ep != null) {
                 Nav.playEpisode(this, profileId, s, ep, 0)
             } else ToastHelper.show(this, getString(R.string.details_series_empty))
@@ -354,23 +399,49 @@ class DetailsActivity : AppCompatActivity() {
     }
 
     private fun resume() {
-        val c = continueEntity ?: return
         if (kind == "movie") {
+            val c = continueEntity ?: return
             val m = movie ?: return
             Nav.playMovie(this, profileId, m, c.positionMs)
         } else {
-            val s = series ?: return
-            val ep = episodes.firstOrNull { it.episodeId == c.streamId }
-            if (ep != null) {
-                Nav.playEpisode(this, profileId, s, ep, c.positionMs)
+            val target = resumeTarget ?: return
+            focusEpisodeRow(target.episode)
+        }
+    }
+
+    private fun focusEpisodeRow(ep: EpisodeEntity) {
+        if (selectedSeason != ep.season && seasons.contains(ep.season)) {
+            selectedSeason = ep.season
+            seasonAdapter?.setSelected(seasons.indexOf(ep.season).coerceAtLeast(0))
+            showSeasonEpisodes()
+        }
+        val pos = visibleEpisodes.indexOfFirst { it.episodeId == ep.episodeId }
+        if (pos < 0) return
+        val scrollAndFocus: (View) -> Unit = { rowView ->
+            val offset = (48 * resources.displayMetrics.density).toInt()
+            val targetY = (b.episodes.top + rowView.top - offset).coerceAtLeast(0)
+            b.detailsScroll.smoothScrollTo(0, targetY)
+            rowView.requestFocus()
+        }
+        b.episodes.post {
+            if (isFinishing) return@post
+            val rowView = b.episodes.findViewHolderForAdapterPosition(pos)?.itemView
+            if (rowView != null) {
+                scrollAndFocus(rowView)
+            } else {
+                b.episodes.scrollToPosition(pos)
+                b.episodes.post {
+                    if (isFinishing) return@post
+                    b.episodes.findViewHolderForAdapterPosition(pos)?.itemView?.let(scrollAndFocus)
+                }
             }
         }
     }
 
     private fun playEpisode(ep: EpisodeEntity) {
         val s = series ?: return
-        val cont = continueEntity
-        val resume = if (cont != null && cont.streamId == ep.episodeId) cont.positionMs else 0L
+        val h = seriesHistory[ep.episodeId]
+        val resume = if (h != null && !h.completed) h.positionMs else 0L
         Nav.playEpisode(this, profileId, s, ep, resume)
     }
 
@@ -467,5 +538,39 @@ class DetailsActivity : AppCompatActivity() {
             b.related.visibility = View.VISIBLE
             relatedAdapter?.submit(items)
         }
+    }
+}
+
+internal data class SeriesResumeTarget(
+    val episode: EpisodeEntity,
+    val resumeMs: Long,
+    val isNextAfterCompleted: Boolean
+)
+
+/**
+ * Resolves the episode that "Resume" should focus in a series:
+ * - if the latest history item is still in progress, focus that episode with its saved position;
+ * - if the latest history item is completed, advance to the next episode in season/episode order
+ *   (falling back to the completed episode if it was the finale).
+ */
+internal fun resolveSeriesResumeTarget(
+    episodes: List<EpisodeEntity>,
+    history: List<dev.openstream.tv.data.db.ContinueWatchingEntity>
+): SeriesResumeTarget? {
+    if (episodes.isEmpty() || history.isEmpty()) return null
+    val latest = history.maxByOrNull { it.updatedAt } ?: return null
+    val latestEp = episodes.firstOrNull { it.episodeId == latest.streamId }
+        ?: episodes.firstOrNull { it.season == latest.season && it.episode == latest.episode }
+    if (!latest.completed && latest.positionMs > 0L) {
+        return latestEp?.let { SeriesResumeTarget(it, latest.positionMs, isNextAfterCompleted = false) }
+    }
+    val ordered = episodes.sortedWith(compareBy({ it.season }, { it.episode }))
+    val nextEp = ordered.firstOrNull {
+        it.season > latest.season || (it.season == latest.season && it.episode > latest.episode)
+    }
+    return if (nextEp != null) {
+        SeriesResumeTarget(nextEp, 0L, isNextAfterCompleted = true)
+    } else {
+        latestEp?.let { SeriesResumeTarget(it, 0L, isNextAfterCompleted = false) }
     }
 }

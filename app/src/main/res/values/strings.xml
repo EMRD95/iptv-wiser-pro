@@ -171,6 +171,9 @@
     <string name="series_details">Series details</string>
     <string name="details_play">Play</string>
     <string name="details_resume">Resume at %1$s</string>
+    <string name="details_resume_episode">Resume S%1$dE%2$d</string>
+    <string name="details_resume_episode_at">Resume S%1$dE%2$d · %3$s</string>
+    <string name="details_watched">✓ Watched</string>
     <string name="details_start_over">Start over</string>
     <string name="details_trailer">Watch trailer</string>
     <string name="details_cast">Cast</string>

@@ -192,7 +192,8 @@ data class ContinueWatchingEntity(
     val containerExtension: String = "mp4",
     val positionMs: Long = 0,
     val durationMs: Long = 0,
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    val completed: Boolean = false
 )
 
 @Entity(tableName = "epg", indices = [Index("profileId", "channelId", "startUtc")])
@@ -643,7 +644,7 @@ interface RecentLiveDao {
 
 @Dao
 interface ContinueDao {
-    @Query("SELECT * FROM continue_watching WHERE profileId = :profileId AND positionMs > 0 ORDER BY updatedAt DESC LIMIT :limit")
+    @Query("SELECT * FROM continue_watching WHERE profileId = :profileId AND (positionMs > 0 OR completed = 1) ORDER BY updatedAt DESC LIMIT :limit")
     fun observe(profileId: Long, limit: Int): Flow<List<ContinueWatchingEntity>>
 
     @Query("SELECT * FROM continue_watching WHERE profileId = :profileId AND kind = :kind AND streamId = :streamId LIMIT 1")
@@ -654,6 +655,9 @@ interface ContinueDao {
 
     @Query("SELECT * FROM continue_watching WHERE profileId = :profileId AND kind = 'episode' AND seriesId = :seriesId ORDER BY updatedAt DESC LIMIT 1")
     suspend fun latestForSeries(profileId: Long, seriesId: String): ContinueWatchingEntity?
+
+    @Query("SELECT * FROM continue_watching WHERE profileId = :profileId AND kind = 'episode' AND seriesId = :seriesId ORDER BY updatedAt DESC")
+    suspend fun listForSeries(profileId: Long, seriesId: String): List<ContinueWatchingEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsert(item: ContinueWatchingEntity)
@@ -777,7 +781,7 @@ interface MetaDao {
         EpgEntity::class, ReminderEntity::class, SearchHistoryEntity::class, MetaEntity::class,
         TmdbCacheEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
