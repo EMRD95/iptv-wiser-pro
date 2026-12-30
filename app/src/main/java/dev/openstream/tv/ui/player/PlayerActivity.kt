@@ -143,6 +143,7 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
     private var episodeNumber: Int = 0
 
     private var titleText: String = ""
+    private var seriesNameText: String = ""
     private var subtitleText: String = ""
     private var iconUrl: String = ""
     private var categoryId: String = ""
@@ -152,6 +153,7 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
     private var resumeMs: Long = 0L
     private var lastKnownPosMs: Long = 0L
     private var lastKnownDurMs: Long = 0L
+    private var engineStreamId: String = ""
     private var restoredFromSavedState: Boolean = false
 
     private var liveChannels: List<LiveStreamEntity> = emptyList()
@@ -428,25 +430,22 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
                 }
                 b.title.text = titleText
                 b.subtitle.text = subtitleText
-                val saved = if (resumeMs > 0) resumeMs else db.continueDao().find(profileId, "movie", streamId)?.positionMs ?: 0L
+                val saved = if (resumeMs > 0) resumeMs else db.continueDao().find(profileId, "movie", streamId)?.takeIf { !it.completed }?.positionMs ?: 0L
                 askResumeOrPlay(saved)
             }
             KIND_EPISODE -> {
                 val ep = db.episodeDao().byEpisodeId(profileId, streamId)
-                val series = if (seriesId.isNotBlank()) db.seriesDao().bySeriesId(profileId, seriesId) else null
                 if (ep != null) {
                     if (titleText.isBlank()) titleText = ep.title
                     if (seriesId.isBlank()) seriesId = ep.seriesId
                     if (season == 0) season = ep.season
                     if (episodeNumber == 0) episodeNumber = ep.episode
+                    if (iconUrl.isBlank()) iconUrl = ep.icon
                 }
-                val displayTitle = if (series != null) series.name else titleText
-                b.title.text = displayTitle
-                b.subtitle.text = listOf(
-                    if (season > 0) "S$season" + (if (episodeNumber > 0) "E$episodeNumber" else "") else "",
-                    titleText.takeIf { series != null } ?: ""
-                ).filter { it.isNotBlank() }.joinToString(" · ")
-                val saved = if (resumeMs > 0) resumeMs else db.continueDao().find(profileId, "episode", streamId)?.positionMs ?: 0L
+                val series = if (seriesId.isNotBlank()) db.seriesDao().bySeriesId(profileId, seriesId) else null
+                seriesNameText = series?.name?.ifBlank { subtitleText } ?: subtitleText
+                updateEpisodeHeader()
+                val saved = if (resumeMs > 0) resumeMs else db.continueDao().find(profileId, "episode", streamId)?.takeIf { !it.completed }?.positionMs ?: 0L
                 askResumeOrPlay(saved)
             }
         }
@@ -596,6 +595,7 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
             applyAspect()
             activeEngine.setSpeed(speed)
             activeEngine.setMuted(muted)
+            engineStreamId = ""
             activeEngine.prepare(url, ua, headers, startAt, isLive, prefs.bufferMs, drmType, drmKey, manifestType)
             playWhenReady = true
             updatePlayIcon()
@@ -608,6 +608,7 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
     private fun releaseEngine() {
         positionJob?.cancel()
         positionJob = null
+        engineStreamId = ""
         engine?.let {
             it.callback = null
             it.release()
@@ -674,6 +675,7 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
 
     override fun onReady() {
         runOnUiThread {
+            engineStreamId = streamId
             b.loading.visibility = View.GONE
             b.errorPanel.visibility = View.GONE
             errorShown = false
@@ -721,7 +723,15 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
                 lifecycleScope.launch {
                     val next = db.episodeDao().nextEpisode(profileId, seriesId, season, episodeNumber)
                     if (next != null) {
-                        playEpisode(next.episodeId, next.season, next.episode, next.title.ifBlank { "Episode ${next.episode}" })
+                        playEpisode(
+                            next.episodeId,
+                            next.season,
+                            next.episode,
+                            next.title.ifBlank { "Episode ${next.episode}" },
+                            url = next.url,
+                            icon = next.icon,
+                            forceOldFinished = true
+                        )
                     } else {
                         saveProgress(forceFinished = true)
                         finish()
@@ -1462,7 +1472,15 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
                 lifecycleScope.launch {
                     val next = db.episodeDao().nextEpisode(profileId, seriesId, season, episodeNumber)
                     if (next != null) {
-                        playEpisode(next.episodeId, next.season, next.episode, next.title.ifBlank { "Episode ${next.episode}" })
+                        playEpisode(
+                            next.episodeId,
+                            next.season,
+                            next.episode,
+                            next.title.ifBlank { "Episode ${next.episode}" },
+                            url = next.url,
+                            icon = next.icon,
+                            forceOldFinished = false
+                        )
                     } else ToastHelper.show(this@PlayerActivity, getString(R.string.error_no_content))
                 }
             }
@@ -1665,12 +1683,33 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
         startPlayback(resumeOverride = 0L)
     }
 
-    private fun playEpisode(episodeId: String, s: Int, e: Int, title: String) {
+    private fun updateEpisodeHeader() {
+        val hasSeries = seriesNameText.isNotBlank()
+        b.title.text = if (hasSeries) seriesNameText else titleText
+        b.subtitle.text = formatEpisodeSubtitle(season, episodeNumber, titleText, hasSeries)
+    }
+
+    private fun playEpisode(
+        episodeId: String,
+        s: Int,
+        e: Int,
+        title: String,
+        url: String = "",
+        icon: String = "",
+        forceOldFinished: Boolean = false
+    ) {
+        saveProgress(forceFinished = forceOldFinished)
+        engineStreamId = ""
         streamId = episodeId
         season = s
         episodeNumber = e
         titleText = title
-        saveProgress()
+        directUrl = url
+        if (icon.isNotBlank()) iconUrl = icon
+        resumeMs = 0L
+        lastKnownPosMs = 0L
+        lastKnownDurMs = 0L
+        updateEpisodeHeader()
         startPlayback(resumeOverride = 0L)
     }
 
@@ -1973,6 +2012,7 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
 
     private fun saveProgress(forceFinished: Boolean = false) {
         if (kind == KIND_LIVE) return
+        if (!forceFinished && engineStreamId != streamId) return
         val e = engine
         val enginePos = e?.position() ?: 0L
         val engineDur = e?.duration() ?: 0L
@@ -1981,6 +2021,8 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
         val pos = if (enginePos > 0L) enginePos else lastKnownPosMs
         val dur = if (engineDur > 0L) engineDur else lastKnownDurMs
         if (pos <= 1500L && !forceFinished) return
+        val finished = isPlaybackFinished(pos, dur, forceFinished)
+        val savedPos = if (finished && dur > 0L) dur else pos
         val entity = when (kind) {
             KIND_MOVIE -> ContinueWatchingEntity(
                 profileId = profileId,
@@ -1990,9 +2032,10 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
                 subtitle = "",
                 poster = iconUrl,
                 categoryId = categoryId,
-                positionMs = pos,
+                positionMs = savedPos,
                 durationMs = dur,
-                updatedAt = System.currentTimeMillis()
+                updatedAt = System.currentTimeMillis(),
+                completed = finished
             )
             else -> ContinueWatchingEntity(
                 profileId = profileId,
@@ -2002,24 +2045,18 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
                 season = season,
                 episode = episodeNumber,
                 title = titleText,
-                subtitle = b.title.text.toString(),
+                subtitle = seriesNameText.ifBlank { b.title.text.toString() },
                 poster = iconUrl,
                 categoryId = "",
-                positionMs = pos,
+                positionMs = savedPos,
                 durationMs = dur,
-                updatedAt = System.currentTimeMillis()
+                updatedAt = System.currentTimeMillis(),
+                completed = finished
             )
         }
         val dao = db.continueDao()
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO).launch {
-            val finished = forceFinished || (dur > 0 && pos >= dur - 15_000L)
-            runCatching {
-                if (finished) {
-                    dao.delete(profileId, entity.kind, entity.streamId)
-                } else {
-                    dao.upsert(entity)
-                }
-            }
+            runCatching { dao.upsert(entity) }
         }
     }
 
@@ -2511,4 +2548,23 @@ internal fun nextChannelIndex(current: Int, direction: Int, size: Int): Int {
     if (size <= 0) return 0
     if (size == 1) return 0
     return ((current + direction) % size + size) % size
+}
+
+/** Pure helper for formatting the player subtitle of a series episode. */
+internal fun formatEpisodeSubtitle(season: Int, episode: Int, episodeTitle: String, hasSeries: Boolean): String {
+    val code = if (season > 0) "S$season" + (if (episode > 0) "E$episode" else "") else ""
+    return listOf(code, episodeTitle.takeIf { hasSeries }.orEmpty())
+        .filter { it.isNotBlank() }
+        .joinToString(" · ")
+}
+
+/** Pure helper deciding whether a movie or episode has been watched to completion. */
+internal fun isPlaybackFinished(posMs: Long, durMs: Long, forceFinished: Boolean): Boolean {
+    if (forceFinished) return true
+    if (durMs <= 0L) return false
+    return if (durMs >= 120_000L) {
+        posMs >= durMs - 15_000L
+    } else {
+        posMs >= (durMs * 0.9f).toLong()
+    }
 }

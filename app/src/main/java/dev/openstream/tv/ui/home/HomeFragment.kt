@@ -43,6 +43,7 @@ class HomeFragment : Fragment() {
 
     private var profileId = 0L
     private var continueItems: List<ContinueWatchingEntity> = emptyList()
+    private var seriesMeta: Map<String, SeriesStreamEntity> = emptyMap()
     private var recentMovies: List<MovieStreamEntity> = emptyList()
     private var recentSeries: List<SeriesStreamEntity> = emptyList()
     private var favorites: List<FavoriteEntity> = emptyList()
@@ -91,8 +92,16 @@ class HomeFragment : Fragment() {
 
     private fun observeFlows() {
         viewLifecycleOwner.lifecycleScope.launch {
-            db.continueDao().observe(profileId, 14).collect {
-                continueItems = it
+            db.continueDao().observe(profileId, 200).collect { items ->
+                continueItems = items
+                val sids = items.asSequence()
+                    .filter { it.kind == "episode" && it.seriesId.isNotBlank() }
+                    .map { it.seriesId }
+                    .distinct()
+                    .toList()
+                seriesMeta = withContext(Dispatchers.IO) {
+                    sids.mapNotNull { sid -> db.seriesDao().bySeriesId(profileId, sid)?.let { sid to it } }.toMap()
+                }
                 render()
             }
         }
@@ -304,8 +313,8 @@ class HomeFragment : Fragment() {
         )
 
         // Continue Watching Movies (widescreen Smarters Pro cards)
-        val contMovies = continueItems.filter { it.kind == "movie" }.map { c ->
-            val pct = if (c.durationMs > 0) ((c.positionMs.toFloat() / c.durationMs) * 100).toInt() else 0
+        val contMovies = continueItems.filter { it.kind == "movie" && !it.completed && it.positionMs > 0L }.map { c ->
+            val pct = if (c.durationMs > 0) ((c.positionMs.toFloat() / c.durationMs) * 100).toInt().coerceIn(1, 99) else 0
             PosterItem(
                 kind = "continue",
                 id = c.kind + ":" + c.streamId,
@@ -315,21 +324,37 @@ class HomeFragment : Fragment() {
                 progress = pct
             )
         }
-        addContinueSection(getString(R.string.home_continue_movies), contMovies)
+        addContinueSection(getString(R.string.home_continue_movies), contMovies) { item ->
+            val c = continueItems.firstOrNull { it.kind + ":" + it.streamId == item.id }
+            if (c != null) openContinue(c)
+        }
 
-        // Continue Watching Series (widescreen Smarters Pro cards)
-        val contSeries = continueItems.filter { it.kind == "episode" }.map { c ->
-            val pct = if (c.durationMs > 0) ((c.positionMs.toFloat() / c.durationMs) * 100).toInt() else 0
+        // Continue Watching Series (one Series card per series, opening the series details panel)
+        val contSeries = groupContinueSeries(continueItems).map { c ->
+            val s = seriesMeta[c.seriesId]
+            val pct = when {
+                c.completed -> 100
+                c.durationMs > 0 -> ((c.positionMs.toFloat() / c.durationMs) * 100).toInt().coerceIn(1, 99)
+                else -> 0
+            }
+            val sub = if (c.completed) {
+                "S${c.season}E${c.episode} · ${getString(R.string.details_watched)}"
+            } else {
+                "S${c.season}E${c.episode} · ${Format.duration(c.positionMs)}"
+            }
             PosterItem(
-                kind = "continue",
-                id = c.kind + ":" + c.streamId,
-                title = c.title.ifBlank { c.subtitle },
-                subtitle = "${c.subtitle} · S${c.season}E${c.episode}",
-                poster = c.poster,
+                kind = "series",
+                id = c.seriesId.ifBlank { c.streamId },
+                title = s?.name?.ifBlank { c.subtitle } ?: c.subtitle.ifBlank { c.title },
+                subtitle = sub,
+                poster = s?.backdrop?.ifBlank { s.cover }?.ifBlank { c.poster } ?: c.poster,
+                rating = s?.rating.orEmpty(),
                 progress = pct
             )
         }
-        addContinueSection(getString(R.string.home_continue_series), contSeries)
+        addContinueSection(getString(R.string.home_continue_series), contSeries) { item ->
+            Nav.details(requireContext(), "series", item.id)
+        }
 
         // Recently added series
         addPosterSection(
@@ -414,7 +439,7 @@ class HomeFragment : Fragment() {
         b.sections.addView(sv.root)
     }
 
-    private fun addContinueSection(title: String, items: List<PosterItem>) {
+    private fun addContinueSection(title: String, items: List<PosterItem>, onClick: (PosterItem) -> Unit) {
         if (items.isEmpty()) return
         val sv = ViewSectionBinding.inflate(layoutInflater, b.sections, false)
         sv.sectionTitle.text = title
@@ -422,10 +447,8 @@ class HomeFragment : Fragment() {
         sv.sectionList.layoutManager = LinearLayoutManager(requireContext(), RecyclerView.HORIZONTAL, false)
         sv.sectionList.setHasFixedSize(true)
         val adapter = ContinuePosterAdapter(
-            onClick = { item ->
-                val c = continueItems.firstOrNull { it.kind + ":" + it.streamId == item.id }
-                if (c != null) openContinue(c)
-            }
+            onClick = onClick,
+            onFocus = { item -> previewHeroFromItem(item) }
         )
         sv.sectionList.adapter = adapter
         adapter.submit(items)
@@ -439,9 +462,7 @@ class HomeFragment : Fragment() {
                 val movie = withContext(Dispatchers.IO) { db.movieDao().byStreamId(profileId, c.streamId) }
                 if (movie != null) Nav.playMovie(ctx, profileId, movie, c.positionMs)
             } else {
-                val ep = withContext(Dispatchers.IO) { db.episodeDao().byEpisodeId(profileId, c.streamId) }
-                val series = withContext(Dispatchers.IO) { db.seriesDao().bySeriesId(profileId, c.seriesId) }
-                if (ep != null) Nav.playEpisode(ctx, profileId, series, ep, c.positionMs)
+                Nav.details(ctx, "series", c.seriesId)
             }
         }
     }
@@ -478,4 +499,14 @@ class HomeFragment : Fragment() {
         super.onDestroyView()
         _b = null
     }
+}
+
+/** Pure helper returning one most-recent continue entry per series, newest first. */
+internal fun groupContinueSeries(items: List<ContinueWatchingEntity>): List<ContinueWatchingEntity> {
+    return items.asSequence()
+        .filter { it.kind == "episode" }
+        .groupBy { it.seriesId.ifBlank { it.streamId } }
+        .values
+        .mapNotNull { group -> group.maxByOrNull { it.updatedAt } }
+        .sortedByDescending { it.updatedAt }
 }

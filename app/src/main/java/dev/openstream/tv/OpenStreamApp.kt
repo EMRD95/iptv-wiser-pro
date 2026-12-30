@@ -23,7 +23,7 @@ import kotlinx.coroutines.launch
 class AppContainer(context: Context) {
     val prefs = AppPrefs(context)
     val db: AppDatabase = Room.databaseBuilder(context.applicationContext, AppDatabase::class.java, "openstream.db")
-        .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
         .build()
     val repo = ContentRepository(context.applicationContext, db, prefs)
     val tmdb: TmdbRepository by lazy { TmdbRepository(context.applicationContext, db, prefs) }
@@ -48,6 +48,13 @@ class AppContainer(context: Context) {
                 db.execSQL("ALTER TABLE `live_streams` ADD COLUMN `manifestType` TEXT NOT NULL DEFAULT ''")
                 db.execSQL("ALTER TABLE `live_streams` ADD COLUMN `userAgent` TEXT NOT NULL DEFAULT ''")
                 db.execSQL("ALTER TABLE `live_streams` ADD COLUMN `referer` TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
+        /** v4 adds persistent completion tracking to continue_watching. */
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `continue_watching` ADD COLUMN `completed` INTEGER NOT NULL DEFAULT 0")
             }
         }
     }
