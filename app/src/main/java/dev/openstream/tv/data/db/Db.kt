@@ -580,7 +580,7 @@ interface EpisodeDao {
     @Query("SELECT * FROM episodes WHERE profileId = :profileId AND seriesId = :seriesId AND season = :season AND episode = :episode LIMIT 1")
     suspend fun byPosition(profileId: Long, seriesId: String, season: Int, episode: Int): EpisodeEntity?
 
-    @Query("SELECT * FROM episodes WHERE profileId = :profileId AND seriesId = :seriesId AND season = :season AND episode > :episode ORDER BY episode ASC LIMIT 1")
+    @Query("SELECT * FROM episodes WHERE profileId = :profileId AND seriesId = :seriesId AND (season > :season OR (season = :season AND episode > :episode)) ORDER BY season ASC, episode ASC LIMIT 1")
     suspend fun nextEpisode(profileId: Long, seriesId: String, season: Int, episode: Int): EpisodeEntity?
 
     @Query("DELETE FROM episodes WHERE profileId = :profileId AND seriesId = :seriesId")
