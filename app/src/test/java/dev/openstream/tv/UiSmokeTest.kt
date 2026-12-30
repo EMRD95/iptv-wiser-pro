@@ -495,4 +495,34 @@ class UiSmokeTest {
         assertTrue(app.container.prefs.movieListMode)
         app.container.prefs.movieListMode = false
     }
+
+    @Test
+    fun nextEpisodeAdvancesAcrossSeasonsAndFormatsHeaderSubtitle() = runBlocking {
+        val db = app.container.db
+        db.episodeDao().insertAll(
+            listOf(
+                EpisodeEntity(profileId = profileId, seriesId = "301", season = 2, episode = 1, episodeId = "9003", title = "Premiere", containerExtension = "mp4")
+            )
+        )
+        val e2 = db.episodeDao().nextEpisode(profileId, "301", 1, 1)
+        assertEquals("9002", e2?.episodeId)
+        val s2e1 = db.episodeDao().nextEpisode(profileId, "301", 1, 2)
+        assertEquals("9003", s2e1?.episodeId)
+        assertEquals(2, s2e1?.season)
+        assertEquals(1, s2e1?.episode)
+        assertEquals(null, db.episodeDao().nextEpisode(profileId, "301", 2, 1))
+
+        assertEquals(
+            "S1E3 · Third",
+            dev.openstream.tv.ui.player.formatEpisodeSubtitle(1, 3, "Third", hasSeries = true)
+        )
+        assertEquals(
+            "S2E1",
+            dev.openstream.tv.ui.player.formatEpisodeSubtitle(2, 1, "", hasSeries = true)
+        )
+        assertEquals(
+            "S1E2",
+            dev.openstream.tv.ui.player.formatEpisodeSubtitle(1, 2, "Second", hasSeries = false)
+        )
+    }
 }

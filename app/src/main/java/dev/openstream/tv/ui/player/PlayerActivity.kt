@@ -143,6 +143,7 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
     private var episodeNumber: Int = 0
 
     private var titleText: String = ""
+    private var seriesNameText: String = ""
     private var subtitleText: String = ""
     private var iconUrl: String = ""
     private var categoryId: String = ""
@@ -433,19 +434,16 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
             }
             KIND_EPISODE -> {
                 val ep = db.episodeDao().byEpisodeId(profileId, streamId)
-                val series = if (seriesId.isNotBlank()) db.seriesDao().bySeriesId(profileId, seriesId) else null
                 if (ep != null) {
                     if (titleText.isBlank()) titleText = ep.title
                     if (seriesId.isBlank()) seriesId = ep.seriesId
                     if (season == 0) season = ep.season
                     if (episodeNumber == 0) episodeNumber = ep.episode
+                    if (iconUrl.isBlank()) iconUrl = ep.icon
                 }
-                val displayTitle = if (series != null) series.name else titleText
-                b.title.text = displayTitle
-                b.subtitle.text = listOf(
-                    if (season > 0) "S$season" + (if (episodeNumber > 0) "E$episodeNumber" else "") else "",
-                    titleText.takeIf { series != null } ?: ""
-                ).filter { it.isNotBlank() }.joinToString(" · ")
+                val series = if (seriesId.isNotBlank()) db.seriesDao().bySeriesId(profileId, seriesId) else null
+                seriesNameText = series?.name?.ifBlank { subtitleText } ?: subtitleText
+                updateEpisodeHeader()
                 val saved = if (resumeMs > 0) resumeMs else db.continueDao().find(profileId, "episode", streamId)?.positionMs ?: 0L
                 askResumeOrPlay(saved)
             }
@@ -721,7 +719,14 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
                 lifecycleScope.launch {
                     val next = db.episodeDao().nextEpisode(profileId, seriesId, season, episodeNumber)
                     if (next != null) {
-                        playEpisode(next.episodeId, next.season, next.episode, next.title.ifBlank { "Episode ${next.episode}" })
+                        playEpisode(
+                            next.episodeId,
+                            next.season,
+                            next.episode,
+                            next.title.ifBlank { "Episode ${next.episode}" },
+                            url = next.url,
+                            icon = next.icon
+                        )
                     } else {
                         saveProgress(forceFinished = true)
                         finish()
@@ -1462,7 +1467,14 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
                 lifecycleScope.launch {
                     val next = db.episodeDao().nextEpisode(profileId, seriesId, season, episodeNumber)
                     if (next != null) {
-                        playEpisode(next.episodeId, next.season, next.episode, next.title.ifBlank { "Episode ${next.episode}" })
+                        playEpisode(
+                            next.episodeId,
+                            next.season,
+                            next.episode,
+                            next.title.ifBlank { "Episode ${next.episode}" },
+                            url = next.url,
+                            icon = next.icon
+                        )
                     } else ToastHelper.show(this@PlayerActivity, getString(R.string.error_no_content))
                 }
             }
@@ -1665,12 +1677,31 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
         startPlayback(resumeOverride = 0L)
     }
 
-    private fun playEpisode(episodeId: String, s: Int, e: Int, title: String) {
+    private fun updateEpisodeHeader() {
+        val hasSeries = seriesNameText.isNotBlank()
+        b.title.text = if (hasSeries) seriesNameText else titleText
+        b.subtitle.text = formatEpisodeSubtitle(season, episodeNumber, titleText, hasSeries)
+    }
+
+    private fun playEpisode(
+        episodeId: String,
+        s: Int,
+        e: Int,
+        title: String,
+        url: String = "",
+        icon: String = ""
+    ) {
+        saveProgress()
         streamId = episodeId
         season = s
         episodeNumber = e
         titleText = title
-        saveProgress()
+        directUrl = url
+        if (icon.isNotBlank()) iconUrl = icon
+        resumeMs = 0L
+        lastKnownPosMs = 0L
+        lastKnownDurMs = 0L
+        updateEpisodeHeader()
         startPlayback(resumeOverride = 0L)
     }
 
@@ -2511,4 +2542,12 @@ internal fun nextChannelIndex(current: Int, direction: Int, size: Int): Int {
     if (size <= 0) return 0
     if (size == 1) return 0
     return ((current + direction) % size + size) % size
+}
+
+/** Pure helper for formatting the player subtitle of a series episode. */
+internal fun formatEpisodeSubtitle(season: Int, episode: Int, episodeTitle: String, hasSeries: Boolean): String {
+    val code = if (season > 0) "S$season" + (if (episode > 0) "E$episode" else "") else ""
+    return listOf(code, episodeTitle.takeIf { hasSeries }.orEmpty())
+        .filter { it.isNotBlank() }
+        .joinToString(" · ")
 }
