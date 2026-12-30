@@ -525,4 +525,139 @@ class UiSmokeTest {
             dev.openstream.tv.ui.player.formatEpisodeSubtitle(1, 2, "Second", hasSeries = false)
         )
     }
+
+    @Test
+    fun homeGroupsSeriesAndOpensSeriesPanel() {
+        runBlocking {
+            val db = app.container.db
+            db.continueDao().upsert(
+                dev.openstream.tv.data.db.ContinueWatchingEntity(
+                    profileId = profileId, kind = "episode", streamId = "9001", seriesId = "301",
+                    season = 1, episode = 1, title = "Pilot", subtitle = "My Show",
+                    positionMs = 1_200_000L, durationMs = 1_200_000L, updatedAt = 1000L, completed = true
+                )
+            )
+            db.continueDao().upsert(
+                dev.openstream.tv.data.db.ContinueWatchingEntity(
+                    profileId = profileId, kind = "episode", streamId = "9002", seriesId = "301",
+                    season = 1, episode = 2, title = "Second", subtitle = "My Show",
+                    positionMs = 300_000L, durationMs = 1_200_000L, updatedAt = 2000L, completed = false
+                )
+            )
+        }
+
+        // Pure grouping helper returns only the latest entry per series.
+        val grouped = dev.openstream.tv.ui.home.groupContinueSeries(
+            listOf(
+                dev.openstream.tv.data.db.ContinueWatchingEntity(profileId = profileId, kind = "episode", streamId = "9001", seriesId = "301", season = 1, episode = 1, updatedAt = 1000L, completed = true),
+                dev.openstream.tv.data.db.ContinueWatchingEntity(profileId = profileId, kind = "episode", streamId = "9002", seriesId = "301", season = 1, episode = 2, updatedAt = 2000L),
+                dev.openstream.tv.data.db.ContinueWatchingEntity(profileId = profileId, kind = "movie", streamId = "201", updatedAt = 3000L)
+            )
+        )
+        assertEquals(1, grouped.size)
+        assertEquals("9002", grouped[0].streamId)
+
+        val intent = MainActivity.intent(app, MainActivity.TAB_HOME)
+        val activity = Robolectric.buildActivity(MainActivity::class.java, intent).setup().get()
+        val sections = activity.findViewById<android.widget.LinearLayout>(R.id.sections)
+        val targetTitle = activity.getString(R.string.home_continue_series)
+        waitFor {
+            (0 until sections.childCount).any { idx ->
+                sections.getChildAt(idx).findViewById<TextView>(R.id.sectionTitle)?.text?.toString() == targetTitle
+            }
+        }
+        val seriesSection = (0 until sections.childCount)
+            .map { sections.getChildAt(it) }
+            .firstOrNull { it.findViewById<TextView>(R.id.sectionTitle)?.text?.toString() == targetTitle }
+        assertNotNull(seriesSection)
+        val list = seriesSection!!.findViewById<RecyclerView>(R.id.sectionList)
+        assertEquals(1, list.adapter?.itemCount)
+        val card = list.findViewHolderForAdapterPosition(0)?.itemView
+        assertNotNull(card)
+        // Must display the series name, NOT the episode title.
+        assertEquals("My Show", card!!.findViewById<TextView>(R.id.title).text.toString())
+        assertTrue(card.findViewById<TextView>(R.id.subtitle).text.toString().contains("S1E2"))
+
+        // Clicking opens DetailsActivity for the series, not PlayerActivity directly.
+        card.performClick()
+        idle()
+        val started = shadowOf(activity).nextStartedActivity
+        assertNotNull(started)
+        assertEquals(DetailsActivity::class.java.name, started.component?.className)
+        assertEquals("series", started.getStringExtra(DetailsActivity.EXTRA_KIND))
+        assertEquals("301", started.getStringExtra(DetailsActivity.EXTRA_ID))
+    }
+
+    @Test
+    fun seriesDetailsResumeFocusesTargetEpisodeAndShowsWatchedBadge() {
+        runBlocking {
+            val db = app.container.db
+            db.episodeDao().insertAll(
+                listOf(
+                    EpisodeEntity(profileId = profileId, seriesId = "301", season = 1, episode = 3, episodeId = "9003", title = "Third", containerExtension = "mp4")
+                )
+            )
+            // Mark S1E1 completed and S1E2 completed -> Resume should point to S1E3 (next unwatched).
+            db.continueDao().upsert(
+                dev.openstream.tv.data.db.ContinueWatchingEntity(
+                    profileId = profileId, kind = "episode", streamId = "9001", seriesId = "301",
+                    season = 1, episode = 1, title = "Pilot", subtitle = "My Show",
+                    positionMs = 1_200_000L, durationMs = 1_200_000L, updatedAt = 1000L, completed = true
+                )
+            )
+            db.continueDao().upsert(
+                dev.openstream.tv.data.db.ContinueWatchingEntity(
+                    profileId = profileId, kind = "episode", streamId = "9002", seriesId = "301",
+                    season = 1, episode = 2, title = "Second", subtitle = "My Show",
+                    positionMs = 1_200_000L, durationMs = 1_200_000L, updatedAt = 2000L, completed = true
+                )
+            )
+        }
+
+        // Verify pure completion threshold helper too.
+        assertFalse(dev.openstream.tv.ui.player.isPlaybackFinished(5_000L, 20_000L, forceFinished = false))
+        assertTrue(dev.openstream.tv.ui.player.isPlaybackFinished(18_500L, 20_000L, forceFinished = false))
+        assertTrue(dev.openstream.tv.ui.player.isPlaybackFinished(2_390_000L, 2_400_000L, forceFinished = false))
+        assertTrue(dev.openstream.tv.ui.player.isPlaybackFinished(100L, 0L, forceFinished = true))
+
+        val intent = Intent(app, DetailsActivity::class.java)
+            .putExtra(DetailsActivity.EXTRA_KIND, "series")
+            .putExtra(DetailsActivity.EXTRA_ID, "301")
+        val activity = Robolectric.buildActivity(DetailsActivity::class.java, intent).setup().get()
+        val episodes = activity.findViewById<RecyclerView>(R.id.episodes)
+        val resumeBtn = activity.findViewById<TextView>(R.id.resumeBtn)
+        waitFor { episodes.adapter != null && episodes.adapter!!.itemCount == 3 && resumeBtn.visibility == View.VISIBLE }
+        assertTrue("Expected Resume button to mention S1E3, got '${resumeBtn.text}'", resumeBtn.text.toString().contains("S1E3"))
+
+        // Watched badges visible on S1E1 and S1E2, hidden on S1E3.
+        val row0 = episodes.findViewHolderForAdapterPosition(0)?.itemView
+        val row1 = episodes.findViewHolderForAdapterPosition(1)?.itemView
+        val row2 = episodes.findViewHolderForAdapterPosition(2)?.itemView
+        assertNotNull(row0); assertNotNull(row1); assertNotNull(row2)
+        assertEquals(View.VISIBLE, row0!!.findViewById<View>(R.id.watchedBadge).visibility)
+        assertEquals(View.VISIBLE, row1!!.findViewById<View>(R.id.watchedBadge).visibility)
+        assertEquals(View.GONE, row2!!.findViewById<View>(R.id.watchedBadge).visibility)
+
+        // Clicking Resume MUST focus S1E3 row instead of launching PlayerActivity directly.
+        resumeBtn.performClick()
+        waitFor { row2.hasFocus() }
+        assertTrue("Expected S1E3 row to receive focus on Resume click", row2.hasFocus())
+        assertEquals(null, shadowOf(activity).nextStartedActivity)
+
+        // Cross-season resume helper: S1E2 completed -> S2E1 when S1E3 is absent.
+        val crossSeason = dev.openstream.tv.ui.details.resolveSeriesResumeTarget(
+            episodes = listOf(
+                EpisodeEntity(profileId = profileId, seriesId = "301", season = 1, episode = 2, episodeId = "9002"),
+                EpisodeEntity(profileId = profileId, seriesId = "301", season = 2, episode = 1, episodeId = "9004")
+            ),
+            history = listOf(
+                dev.openstream.tv.data.db.ContinueWatchingEntity(
+                    profileId = profileId, kind = "episode", streamId = "9002", seriesId = "301",
+                    season = 1, episode = 2, positionMs = 1_200_000L, durationMs = 1_200_000L, updatedAt = 2000L, completed = true
+                )
+            )
+        )
+        assertEquals("9004", crossSeason?.episode?.episodeId)
+        assertTrue(crossSeason?.isNextAfterCompleted == true)
+    }
 }
