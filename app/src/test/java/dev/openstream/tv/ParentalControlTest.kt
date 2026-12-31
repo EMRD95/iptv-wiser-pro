@@ -250,6 +250,124 @@ class ParentalControlTest {
         assertTrue("Cancelling PIN in DetailsActivity must finish()", detAct.isFinishing)
     }
 
+    @Test
+    fun largeCatalogBatchedParentalMatchesLegacyAndHandlesOver900Blocked() = runBlocking {
+        val db = app.container.db
+        val prefs = app.container.prefs
+
+        val movies = (1..4000).map { i ->
+            val cat = if (i % 10 == 0) "m_blk" else "m_ok"
+            MovieStreamEntity(profileId = profileId, streamId = "bm_$i", name = "Movie $i", categoryId = cat, added = (10000 + i).toString())
+        }
+        val series = (1..1500).map { i ->
+            val cat = if (i % 10 == 0) "s_blk" else "s_ok"
+            SeriesStreamEntity(profileId = profileId, seriesId = "bs_$i", name = "Series $i", categoryId = cat, lastModified = (10000 + i).toString())
+        }
+        db.movieDao().insertStreams(movies)
+        db.seriesDao().insertStreams(series)
+        val contItems = (1..100).map { i ->
+            ContinueWatchingEntity(profileId = profileId, kind = "movie", streamId = "bm_$i", title = "Movie $i", positionMs = 5000L, durationMs = 10000L, updatedAt = 100L + i)
+        } + (1..100).map { i ->
+            ContinueWatchingEntity(profileId = profileId, kind = "episode", streamId = "bep_$i", seriesId = "bs_$i", season = 1, episode = 1, title = "Ep $i", subtitle = "Series $i", categoryId = "", positionMs = 5000L, durationMs = 10000L, updatedAt = 200L + i)
+        }
+        contItems.forEach { db.continueDao().upsert(it) }
+        val favItems = (1..60).map { i ->
+            FavoriteEntity(profileId = profileId, kind = "movie", streamId = "bm_$i", name = "Movie $i", categoryId = "")
+        }
+        favItems.forEach { db.favoriteDao().insert(it) }
+
+        val rawCont = db.continueDao().list(profileId, 200)
+        val rawFav = db.favoriteDao().all(profileId)
+        val rawLive = db.recentLiveDao().list(profileId, 14)
+
+        // Warm SQLite page cache once.
+        db.movieDao().recentAll(profileId, 18)
+
+        // Baseline: parental OFF
+        val offStart = System.nanoTime()
+        val offMovies = db.movieDao().recentAll(profileId, 18)
+        val offSeries = db.seriesDao().recentAll(profileId, 18)
+        val offEnd = System.nanoTime()
+
+        // Legacy v1.0.13 pattern: correlated NOT EXISTS + N+1 sequential lookups (exact v1.0.13 behavior)
+        val oldBlockedMovies = ParentalFilter.sqlBlockedArg(prefs, "movie")
+        val oldBlockedSeries = ParentalFilter.sqlBlockedArg(prefs, "series")
+        val legacyStart = System.nanoTime()
+        val legacyMovies = db.movieDao().recentAllFiltered(profileId, 18, oldBlockedMovies)
+        val legacySeries = db.seriesDao().recentAllFiltered(profileId, 18, oldBlockedSeries)
+        val legacyBlkLive = ParentalFilter.blockedCategoryIds(db, profileId, prefs, "live")
+        val legacyLive = rawLive.filter { r ->
+            val s = db.liveDao().byStreamId(profileId, r.streamId)
+            (s?.isAdult != true) && !legacyBlkLive.contains(s?.categoryId ?: r.categoryId)
+        }
+        val legacyBlkMovies = ParentalFilter.blockedCategoryIds(db, profileId, prefs, "movie")
+        val legacyBlkSeries = ParentalFilter.blockedCategoryIds(db, profileId, prefs, "series")
+        val legacyCont = rawCont.filter { item ->
+            if (item.kind == "movie") {
+                val m = db.movieDao().byStreamId(profileId, item.streamId)
+                (m?.isAdult != true) && !legacyBlkMovies.contains(m?.categoryId ?: item.categoryId)
+            } else {
+                val s = db.seriesDao().bySeriesId(profileId, item.seriesId.ifBlank { item.streamId })
+                (s?.isAdult != true) && !legacyBlkSeries.contains(s?.categoryId ?: item.categoryId)
+            }
+        }
+        val legacySids = legacyCont.asSequence().filter { it.kind == "episode" && it.seriesId.isNotBlank() }.map { it.seriesId }.distinct().toList()
+        val legacyMeta = legacySids.mapNotNull { sid -> db.seriesDao().bySeriesId(profileId, sid)?.let { sid to it } }.toMap()
+        val legacyFav = rawFav.filter { fav ->
+            when (fav.kind) {
+                "live" -> {
+                    val s = db.liveDao().byStreamId(profileId, fav.streamId)
+                    (s?.isAdult != true) && !legacyBlkLive.contains(s?.categoryId ?: fav.categoryId)
+                }
+                "movie" -> {
+                    val m = db.movieDao().byStreamId(profileId, fav.streamId)
+                    (m?.isAdult != true) && !legacyBlkMovies.contains(m?.categoryId ?: fav.categoryId)
+                }
+                else -> {
+                    val s = db.seriesDao().bySeriesId(profileId, fav.streamId)
+                    (s?.isAdult != true) && !legacyBlkSeries.contains(s?.categoryId ?: fav.categoryId)
+                }
+            }
+        }
+        val legacyEnd = System.nanoTime()
+
+        // Optimized snapshot + batched queries (zero N+1, zero correlated NOT EXISTS)
+        val fastStart = System.nanoTime()
+        val snap = ParentalFilter.loadSnapshot(db, profileId, prefs)
+        val fastMovies = ParentalFilter.recentMovies(db, profileId, 18, snap)
+        val fastSeries = ParentalFilter.recentSeries(db, profileId, 18, snap)
+        val fastLive = ParentalFilter.filterRecentLive(db, profileId, prefs, rawLive, snap)
+        val (fastCont, fastMeta) = ParentalFilter.filterContinueWithSeriesMeta(db, profileId, prefs, rawCont, snap)
+        val fastFav = ParentalFilter.filterFavorites(db, profileId, prefs, rawFav, snap)
+        val fastEnd = System.nanoTime()
+
+        val offMs = (offEnd - offStart) / 1_000_000.0
+        val legacyMs = (legacyEnd - legacyStart) / 1_000_000.0
+        val fastMs = (fastEnd - fastStart) / 1_000_000.0
+        println("BENCHMARK_PARENTAL off=${"%.1f".format(offMs)}ms legacy=${"%.1f".format(legacyMs)}ms fast=${"%.1f".format(fastMs)}ms (offMovies=${offMovies.size}, offSeries=${offSeries.size})")
+
+        // Exact parity with legacy filtering & zero leaked blocked items
+        assertEquals(legacyMovies.map { it.streamId }, fastMovies.map { it.streamId })
+        assertEquals(legacySeries.map { it.seriesId }, fastSeries.map { it.seriesId })
+        assertEquals(legacyCont.map { it.streamId }, fastCont.map { it.streamId })
+        assertEquals(legacyMeta.keys, fastMeta.keys)
+        assertEquals(legacyFav.map { it.streamId }, fastFav.map { it.streamId })
+        assertEquals(legacyLive.map { it.streamId }, fastLive.map { it.streamId })
+        assertEquals(listOf("1"), fastLive.map { it.streamId })
+        assertTrue(fastMovies.none { it.categoryId == "m_blk" })
+        assertTrue(fastSeries.none { it.categoryId == "s_blk" })
+        assertTrue(fastMeta.values.none { it.categoryId == "s_blk" })
+        assertTrue(fastMeta.isNotEmpty())
+        assertTrue("Expected optimized load (${fastMs}ms) to beat legacy (${legacyMs}ms)", fastMs < legacyMs)
+
+        // >900 blocked categories fallback stays under SQLite's 999 bind-parameter limit and never leaks.
+        val manyBlocked = (1..1000).map { "fake_blk_$it" }.toSet() + "m_blk"
+        val bigSnap = ParentalFilter.ParentalSnapshot(active = true, blockedMovies = manyBlocked)
+        val bigRes = ParentalFilter.recentMovies(db, profileId, 18, bigSnap)
+        assertEquals(18, bigRes.size)
+        assertTrue(bigRes.none { it.categoryId == "m_blk" })
+    }
+
     private fun collectTexts(view: View): List<String> {
         val out = ArrayList<String>()
         if (view is TextView && !view.text.isNullOrBlank()) out.add(view.text.toString())
