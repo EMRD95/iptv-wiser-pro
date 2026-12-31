@@ -23,7 +23,7 @@ import kotlinx.coroutines.launch
 class AppContainer(context: Context) {
     val prefs = AppPrefs(context)
     val db: AppDatabase = Room.databaseBuilder(context.applicationContext, AppDatabase::class.java, "openstream.db")
-        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
         .build()
     val repo = ContentRepository(context.applicationContext, db, prefs)
     val tmdb: TmdbRepository by lazy { TmdbRepository(context.applicationContext, db, prefs) }
@@ -55,6 +55,17 @@ class AppContainer(context: Context) {
         val MIGRATION_3_4 = object : Migration(3, 4) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE `continue_watching` ADD COLUMN `completed` INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
+        /** v5 adds stream lookup and recent-sort indexes so parental filtering and Home avoid full table scans. */
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_live_streams_profileId_streamId` ON `live_streams` (`profileId`, `streamId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_movie_streams_profileId_streamId` ON `movie_streams` (`profileId`, `streamId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_movie_streams_profileId_added_id` ON `movie_streams` (`profileId`, `added`, `id`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_series_streams_profileId_seriesId` ON `series_streams` (`profileId`, `seriesId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_series_streams_profileId_lastModified_id` ON `series_streams` (`profileId`, `lastModified`, `id`)")
             }
         }
     }
