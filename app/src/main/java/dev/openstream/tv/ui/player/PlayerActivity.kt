@@ -154,6 +154,7 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
     private var lastKnownPosMs: Long = 0L
     private var lastKnownDurMs: Long = 0L
     private var engineStreamId: String = ""
+    private var playbackEnded: Boolean = false
     private var restoredFromSavedState: Boolean = false
 
     private var liveChannels: List<LiveStreamEntity> = emptyList()
@@ -534,6 +535,7 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
     private fun startPlayback(resumeOverride: Long? = null, forceRecreate: Boolean = false) {
         playbackJob?.cancel()
         errorShown = false
+        playbackEnded = false
         videoAspect = 0f
         b.errorPanel.visibility = View.GONE
         b.loading.visibility = View.VISIBLE
@@ -719,27 +721,14 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
 
     override fun onEnded() {
         runOnUiThread {
-            if (kind == KIND_EPISODE) {
-                lifecycleScope.launch {
-                    val next = db.episodeDao().nextEpisode(profileId, seriesId, season, episodeNumber)
-                    if (next != null) {
-                        playEpisode(
-                            next.episodeId,
-                            next.season,
-                            next.episode,
-                            next.title.ifBlank { "Episode ${next.episode}" },
-                            url = next.url,
-                            icon = next.icon,
-                            forceOldFinished = true
-                        )
-                    } else {
-                        saveProgress(forceFinished = true)
-                        finish()
-                    }
-                }
-            } else if (kind == KIND_MOVIE) {
+            if (kind == KIND_EPISODE || kind == KIND_MOVIE) {
+                playbackEnded = true
+                playWhenReady = false
                 saveProgress(forceFinished = true)
-                finish()
+                engine?.pause()
+                updatePlayIcon()
+                setControlsVisible(true)
+                handler.removeCallbacks(hideRunnable)
             }
         }
     }
@@ -1143,6 +1132,12 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
     }
 
     private fun togglePlayPause() {
+        if (playbackEnded && !isLive) {
+            playbackEnded = false
+            playWhenReady = true
+            startPlayback(resumeOverride = 0L)
+            return
+        }
         val e = engine ?: return
         if (e.isPlaying()) {
             playWhenReady = false
@@ -1698,7 +1693,8 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
         icon: String = "",
         forceOldFinished: Boolean = false
     ) {
-        saveProgress(forceFinished = forceOldFinished)
+        saveProgress(forceFinished = forceOldFinished || playbackEnded)
+        playbackEnded = false
         engineStreamId = ""
         streamId = episodeId
         season = s
@@ -2012,7 +2008,8 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
 
     private fun saveProgress(forceFinished: Boolean = false) {
         if (kind == KIND_LIVE) return
-        if (!forceFinished && engineStreamId != streamId) return
+        val forcedEnd = forceFinished || playbackEnded
+        if (!forcedEnd && engineStreamId != streamId) return
         val e = engine
         val enginePos = e?.position() ?: 0L
         val engineDur = e?.duration() ?: 0L
@@ -2020,8 +2017,8 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
         if (engineDur > 0L) lastKnownDurMs = engineDur
         val pos = if (enginePos > 0L) enginePos else lastKnownPosMs
         val dur = if (engineDur > 0L) engineDur else lastKnownDurMs
-        if (pos <= 1500L && !forceFinished) return
-        val finished = isPlaybackFinished(pos, dur, forceFinished)
+        if (pos <= 1500L && !forcedEnd) return
+        val finished = isPlaybackFinished(pos, dur, forcedEnd)
         val savedPos = if (finished && dur > 0L) dur else pos
         val entity = when (kind) {
             KIND_MOVIE -> ContinueWatchingEntity(

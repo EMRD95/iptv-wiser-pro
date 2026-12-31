@@ -589,7 +589,7 @@ class UiSmokeTest {
     }
 
     @Test
-    fun seriesDetailsResumeFocusesTargetEpisodeAndShowsWatchedBadge() {
+    fun seriesDetailsResumeFocusesTargetEpisodeAndShowsProgressBars() {
         runBlocking {
             val db = app.container.db
             db.episodeDao().insertAll(
@@ -629,14 +629,19 @@ class UiSmokeTest {
         waitFor { episodes.adapter != null && episodes.adapter!!.itemCount == 3 && resumeBtn.visibility == View.VISIBLE }
         assertTrue("Expected Resume button to mention S1E3, got '${resumeBtn.text}'", resumeBtn.text.toString().contains("S1E3"))
 
-        // Watched badges visible on S1E1 and S1E2, hidden on S1E3.
+        // Progress bars visible at 100% on S1E1 and S1E2, hidden on S1E3 (no watched badge).
         val row0 = episodes.findViewHolderForAdapterPosition(0)?.itemView
         val row1 = episodes.findViewHolderForAdapterPosition(1)?.itemView
         val row2 = episodes.findViewHolderForAdapterPosition(2)?.itemView
         assertNotNull(row0); assertNotNull(row1); assertNotNull(row2)
-        assertEquals(View.VISIBLE, row0!!.findViewById<View>(R.id.watchedBadge).visibility)
-        assertEquals(View.VISIBLE, row1!!.findViewById<View>(R.id.watchedBadge).visibility)
-        assertEquals(View.GONE, row2!!.findViewById<View>(R.id.watchedBadge).visibility)
+        val prog0 = row0!!.findViewById<android.widget.ProgressBar>(R.id.progress)
+        val prog1 = row1!!.findViewById<android.widget.ProgressBar>(R.id.progress)
+        val prog2 = row2!!.findViewById<android.widget.ProgressBar>(R.id.progress)
+        assertEquals(View.VISIBLE, prog0.visibility)
+        assertEquals(100, prog0.progress)
+        assertEquals(View.VISIBLE, prog1.visibility)
+        assertEquals(100, prog1.progress)
+        assertEquals(View.GONE, prog2.visibility)
 
         // Clicking Resume MUST focus S1E3 row instead of launching PlayerActivity directly.
         resumeBtn.performClick()
