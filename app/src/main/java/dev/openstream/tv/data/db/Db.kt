@@ -318,6 +318,9 @@ interface LiveDao {
     @Query("SELECT * FROM live_streams WHERE profileId = :profileId AND streamId = :streamId LIMIT 1")
     suspend fun byStreamId(profileId: Long, streamId: String): LiveStreamEntity?
 
+    @Query("SELECT * FROM live_streams WHERE profileId = :profileId AND streamId IN (:streamIds)")
+    suspend fun byStreamIds(profileId: Long, streamIds: List<String>): List<LiveStreamEntity>
+
     @Query("SELECT * FROM live_streams WHERE profileId = :profileId ORDER BY RANDOM() LIMIT 1")
     suspend fun randomStream(profileId: Long): LiveStreamEntity?
 
@@ -540,6 +543,18 @@ interface MovieDao {
     @Query("SELECT * FROM movie_streams WHERE profileId = :profileId AND streamId = :streamId LIMIT 1")
     suspend fun byStreamId(profileId: Long, streamId: String): MovieStreamEntity?
 
+    @Query("SELECT * FROM movie_streams WHERE profileId = :profileId AND streamId IN (:streamIds)")
+    suspend fun byStreamIds(profileId: Long, streamIds: List<String>): List<MovieStreamEntity>
+
+    @Query("SELECT * FROM movie_streams WHERE profileId = :profileId AND isAdult = 0 ORDER BY added DESC, id DESC LIMIT :limit")
+    suspend fun recentAllNonAdult(profileId: Long, limit: Int): List<MovieStreamEntity>
+
+    @Query("SELECT * FROM movie_streams WHERE profileId = :profileId AND isAdult = 0 AND categoryId NOT IN (:blocked) ORDER BY added DESC, id DESC LIMIT :limit")
+    suspend fun recentAllExcludingCategories(profileId: Long, limit: Int, blocked: List<String>): List<MovieStreamEntity>
+
+    @Query("SELECT * FROM movie_streams WHERE profileId = :profileId AND isAdult = 0 ORDER BY added DESC, id DESC LIMIT :limit OFFSET :offset")
+    suspend fun recentAllNonAdultPage(profileId: Long, limit: Int, offset: Int): List<MovieStreamEntity>
+
     @Query("SELECT categoryId, COUNT(*) AS cnt FROM movie_streams WHERE profileId = :profileId GROUP BY categoryId")
     suspend fun categoryCounts(profileId: Long): List<CategoryCount>
 
@@ -630,6 +645,18 @@ interface SeriesDao {
 
     @Query("SELECT * FROM series_streams WHERE profileId = :profileId AND seriesId = :seriesId LIMIT 1")
     suspend fun bySeriesId(profileId: Long, seriesId: String): SeriesStreamEntity?
+
+    @Query("SELECT * FROM series_streams WHERE profileId = :profileId AND seriesId IN (:seriesIds)")
+    suspend fun bySeriesIds(profileId: Long, seriesIds: List<String>): List<SeriesStreamEntity>
+
+    @Query("SELECT * FROM series_streams WHERE profileId = :profileId AND isAdult = 0 ORDER BY lastModified DESC, id DESC LIMIT :limit")
+    suspend fun recentAllNonAdult(profileId: Long, limit: Int): List<SeriesStreamEntity>
+
+    @Query("SELECT * FROM series_streams WHERE profileId = :profileId AND isAdult = 0 AND categoryId NOT IN (:blocked) ORDER BY lastModified DESC, id DESC LIMIT :limit")
+    suspend fun recentAllExcludingCategories(profileId: Long, limit: Int, blocked: List<String>): List<SeriesStreamEntity>
+
+    @Query("SELECT * FROM series_streams WHERE profileId = :profileId AND isAdult = 0 ORDER BY lastModified DESC, id DESC LIMIT :limit OFFSET :offset")
+    suspend fun recentAllNonAdultPage(profileId: Long, limit: Int, offset: Int): List<SeriesStreamEntity>
 
     @Query("SELECT categoryId, COUNT(*) AS cnt FROM series_streams WHERE profileId = :profileId GROUP BY categoryId")
     suspend fun categoryCounts(profileId: Long): List<CategoryCount>

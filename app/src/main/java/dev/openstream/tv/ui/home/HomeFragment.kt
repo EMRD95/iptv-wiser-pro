@@ -31,6 +31,7 @@ import dev.openstream.tv.util.ParentalFilter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -66,6 +67,16 @@ class HomeFragment : Fragment() {
     private var heroList: List<HeroItem> = emptyList()
     private var heroIndex = 0
     private var heroJob: Job? = null
+    private var loadJob: Job? = null
+
+    private data class HomeData(
+        val recentMovies: List<MovieStreamEntity>,
+        val recentSeries: List<SeriesStreamEntity>,
+        val recentLive: List<RecentLiveEntity>,
+        val continueItems: List<ContinueWatchingEntity>,
+        val seriesMeta: Map<String, SeriesStreamEntity>,
+        val favorites: List<FavoriteEntity>
+    )
 
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View {
         _b = FragmentHomeBinding.inflate(inflater, container, false)
@@ -91,43 +102,37 @@ class HomeFragment : Fragment() {
         observeFlows()
     }
 
+    private fun setFavorites(items: List<FavoriteEntity>) {
+        favorites = items
+        favMovieIds = items.asSequence().filter { it.kind == "movie" }.map { it.streamId }.toSet()
+        favSeriesIds = items.asSequence().filter { it.kind == "series" }.map { it.streamId }.toSet()
+    }
+
     private fun observeFlows() {
+        // Drop initial emissions: onResume() runs one consolidated snapshot load + single render().
         viewLifecycleOwner.lifecycleScope.launch {
-            db.continueDao().observe(profileId, 200).collect { raw ->
-                val items = withContext(Dispatchers.IO) {
-                    ParentalFilter.filterContinue(db, profileId, prefs, raw)
+            db.continueDao().observe(profileId, 200).drop(1).collect { raw ->
+                val (items, meta) = withContext(Dispatchers.IO) {
+                    ParentalFilter.filterContinueWithSeriesMeta(db, profileId, prefs, raw)
                 }
                 continueItems = items
-                val sids = items.asSequence()
-                    .filter { it.kind == "episode" && it.seriesId.isNotBlank() }
-                    .map { it.seriesId }
-                    .distinct()
-                    .toList()
-                seriesMeta = withContext(Dispatchers.IO) {
-                    sids.mapNotNull { sid -> db.seriesDao().bySeriesId(profileId, sid)?.let { sid to it } }.toMap()
-                }
+                seriesMeta = meta
                 render()
             }
         }
         viewLifecycleOwner.lifecycleScope.launch {
-            db.favoriteDao().observe(profileId).collect { raw ->
-                favorites = withContext(Dispatchers.IO) {
+            db.favoriteDao().observe(profileId).drop(1).collect { raw ->
+                val items = withContext(Dispatchers.IO) {
                     ParentalFilter.filterFavorites(db, profileId, prefs, raw)
                 }
+                setFavorites(items)
                 render()
             }
         }
         viewLifecycleOwner.lifecycleScope.launch {
-            db.favoriteDao().observeKind(profileId, "movie").collect { favMovieIds = it.map { f -> f.streamId }.toSet() }
-        }
-        viewLifecycleOwner.lifecycleScope.launch {
-            db.favoriteDao().observeKind(profileId, "series").collect { favSeriesIds = it.map { f -> f.streamId }.toSet() }
-        }
-        viewLifecycleOwner.lifecycleScope.launch {
-            repo.syncState.collect { state ->
+            repo.syncState.drop(1).collect { state ->
                 if (state is SyncState.Done) {
-                    loadStatic()
-                    render()
+                    refreshHome()
                 }
             }
         }
@@ -136,10 +141,7 @@ class HomeFragment : Fragment() {
     override fun onResume() {
         super.onResume()
         profileId = prefs.activeProfileId
-        viewLifecycleOwner.lifecycleScope.launch {
-            loadStatic()
-            render()
-        }
+        refreshHome()
         startHeroCycle()
     }
 
@@ -148,37 +150,39 @@ class HomeFragment : Fragment() {
         super.onPause()
     }
 
-    private suspend fun loadStatic() {
-        withContext(Dispatchers.IO) {
-            if (ParentalFilter.isActive(prefs)) {
-                val blockedMovies = ParentalFilter.sqlBlockedArg(prefs, "movie")
-                val blockedSeries = ParentalFilter.sqlBlockedArg(prefs, "series")
-                recentMovies = db.movieDao().recentAllFiltered(profileId, 18, blockedMovies)
-                recentSeries = db.seriesDao().recentAllFiltered(profileId, 18, blockedSeries)
-                recentLive = ParentalFilter.filterRecentLive(db, profileId, prefs, db.recentLiveDao().list(profileId, 14))
-                val rawContinue = db.continueDao().list(profileId, 200)
-                continueItems = ParentalFilter.filterContinue(db, profileId, prefs, rawContinue)
-                val sids = continueItems.asSequence()
-                    .filter { it.kind == "episode" && it.seriesId.isNotBlank() }
-                    .map { it.seriesId }
-                    .distinct()
-                    .toList()
-                seriesMeta = sids.mapNotNull { sid -> db.seriesDao().bySeriesId(profileId, sid)?.let { sid to it } }.toMap()
-                favorites = ParentalFilter.filterFavorites(db, profileId, prefs, db.favoriteDao().all(profileId))
-            } else {
-                recentMovies = db.movieDao().recentAll(profileId, 18)
-                recentSeries = db.seriesDao().recentAll(profileId, 18)
-                recentLive = db.recentLiveDao().list(profileId, 14)
-                continueItems = db.continueDao().list(profileId, 200)
-                val sids = continueItems.asSequence()
-                    .filter { it.kind == "episode" && it.seriesId.isNotBlank() }
-                    .map { it.seriesId }
-                    .distinct()
-                    .toList()
-                seriesMeta = sids.mapNotNull { sid -> db.seriesDao().bySeriesId(profileId, sid)?.let { sid to it } }.toMap()
-                favorites = db.favoriteDao().all(profileId)
-            }
+    private fun refreshHome() {
+        loadJob?.cancel()
+        loadJob = viewLifecycleOwner.lifecycleScope.launch {
+            val data = loadStatic()
+            recentMovies = data.recentMovies
+            recentSeries = data.recentSeries
+            recentLive = data.recentLive
+            continueItems = data.continueItems
+            seriesMeta = data.seriesMeta
+            setFavorites(data.favorites)
+            render()
         }
+    }
+
+    private suspend fun loadStatic(): HomeData = withContext(Dispatchers.IO) {
+        val snapshot = ParentalFilter.loadSnapshot(db, profileId, prefs)
+        val movies = ParentalFilter.recentMovies(db, profileId, 18, snapshot)
+        val series = ParentalFilter.recentSeries(db, profileId, 18, snapshot)
+        val rawRecentLive = db.recentLiveDao().list(profileId, 14)
+        val rawContinue = db.continueDao().list(profileId, 200)
+        val rawFavorites = db.favoriteDao().all(profileId)
+        val live = if (snapshot.active) {
+            ParentalFilter.filterRecentLive(db, profileId, prefs, rawRecentLive, snapshot)
+        } else {
+            rawRecentLive
+        }
+        val (cont, meta) = ParentalFilter.filterContinueWithSeriesMeta(db, profileId, prefs, rawContinue, snapshot)
+        val favs = if (snapshot.active) {
+            ParentalFilter.filterFavorites(db, profileId, prefs, rawFavorites, snapshot)
+        } else {
+            rawFavorites
+        }
+        HomeData(movies, series, live, cont, meta, favs)
     }
 
     private fun rebuildHeroList() {
@@ -527,6 +531,7 @@ class HomeFragment : Fragment() {
 
     override fun onDestroyView() {
         heroJob?.cancel()
+        loadJob?.cancel()
         super.onDestroyView()
         _b = null
     }
