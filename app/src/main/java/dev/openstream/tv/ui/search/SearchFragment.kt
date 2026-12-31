@@ -19,6 +19,7 @@ import dev.openstream.tv.ui.Nav
 import dev.openstream.tv.ui.adapters.ChipAdapter
 import dev.openstream.tv.ui.adapters.ResultAdapter
 import dev.openstream.tv.ui.adapters.ResultRow
+import dev.openstream.tv.util.ParentalFilter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -36,6 +37,7 @@ class SearchFragment : Fragment() {
     private var kind = "all"
     private var query = ""
     private var searchJob: Job? = null
+    private var lastParentalSig: String = ""
     private var results: List<ResultRow> = emptyList()
     private var history: List<SearchHistoryEntity> = emptyList()
     private var kinds: List<Pair<String, String>> = listOf()
@@ -52,6 +54,7 @@ class SearchFragment : Fragment() {
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
         profileId = prefs.activeProfileId
+        lastParentalSig = ParentalFilter.signature(prefs)
         kinds = listOf(
             "all" to getString(R.string.search_all),
             "live" to getString(R.string.search_live),
@@ -160,20 +163,27 @@ class SearchFragment : Fragment() {
             return
         }
         viewLifecycleOwner.lifecycleScope.launch {
+            val parentalOn = ParentalFilter.isActive(prefs)
             val rows = withContext(Dispatchers.IO) {
                 val out = ArrayList<ResultRow>()
                 if (k == "all" || k == "live") {
-                    db.liveDao().search(profileId, q).forEach {
+                    val list = if (parentalOn) db.liveDao().searchFiltered(profileId, q, ParentalFilter.sqlBlockedArg(prefs, "live"))
+                    else db.liveDao().search(profileId, q)
+                    list.forEach {
                         out.add(ResultRow("live", it.streamId, it.name, getString(R.string.search_live), it.icon))
                     }
                 }
                 if (k == "all" || k == "movie") {
-                    db.movieDao().search(profileId, q).forEach {
+                    val list = if (parentalOn) db.movieDao().searchFiltered(profileId, q, ParentalFilter.sqlBlockedArg(prefs, "movie"))
+                    else db.movieDao().search(profileId, q)
+                    list.forEach {
                         out.add(ResultRow("movie", it.streamId, it.name, getString(R.string.search_movies), it.icon))
                     }
                 }
                 if (k == "all" || k == "series") {
-                    db.seriesDao().search(profileId, q).forEach {
+                    val list = if (parentalOn) db.seriesDao().searchFiltered(profileId, q, ParentalFilter.sqlBlockedArg(prefs, "series"))
+                    else db.seriesDao().search(profileId, q)
+                    list.forEach {
                         out.add(ResultRow("series", it.seriesId, it.name, getString(R.string.search_series), it.cover))
                     }
                 }
@@ -203,6 +213,15 @@ class SearchFragment : Fragment() {
             }
             "movie" -> Nav.details(ctx, "movie", row.id)
             else -> Nav.details(ctx, "series", row.id)
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        val sig = ParentalFilter.signature(prefs)
+        if (sig != lastParentalSig) {
+            lastParentalSig = sig
+            if (query.isNotEmpty()) runSearch()
         }
     }
 

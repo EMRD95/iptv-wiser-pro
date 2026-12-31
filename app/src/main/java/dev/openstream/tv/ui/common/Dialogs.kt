@@ -22,6 +22,7 @@ object Dialogs {
         numeric: Boolean = false,
         password: Boolean = false,
         searchAction: Boolean = false,
+        onCancel: (() -> Unit)? = null,
         onOk: (String) -> Unit
     ) {
         val b = DialogInputBinding.inflate(LayoutInflater.from(context))
@@ -83,6 +84,11 @@ object Dialogs {
             dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE)?.setOnClickListener { submit() }
             b.input.requestFocus()
             b.input.post { imm?.showSoftInput(b.input, InputMethodManager.SHOW_IMPLICIT) }
+        }
+        if (onCancel != null) {
+            dialog.setOnDismissListener {
+                if (!submitted) onCancel()
+            }
         }
         dialog.show()
     }

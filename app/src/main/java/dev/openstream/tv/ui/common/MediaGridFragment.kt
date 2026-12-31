@@ -25,6 +25,7 @@ import dev.openstream.tv.ui.adapters.ChipAdapter
 import dev.openstream.tv.ui.adapters.FeaturedSliderAdapter
 import dev.openstream.tv.ui.adapters.PosterAdapter
 import dev.openstream.tv.ui.adapters.PosterItem
+import dev.openstream.tv.util.ParentalFilter
 import dev.openstream.tv.util.isCategoryRestricted
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -76,6 +77,8 @@ open class MediaGridFragment(private val kind: String) : Fragment() {
     private var selectedCategoryTotal = 0
     private var hasLoadedOnce = false
     private var bodyMode = MODE_ROWS
+    private var lastParentalSig: String = ""
+    private var allRawCategories: List<Triple<String, String, Boolean>> = emptyList()
 
     private data class RowEntry(val categoryId: String, val title: String, val count: Int)
 
@@ -87,6 +90,7 @@ open class MediaGridFragment(private val kind: String) : Fragment() {
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
         profileId = prefs.activeProfileId
+        lastParentalSig = ParentalFilter.signature(prefs)
         currentSort = if (kind == "movie") prefs.movieSort else prefs.seriesSort
         listMode = if (kind == "movie") prefs.movieListMode else prefs.seriesListMode
         spanCount = computeSpanCount()
@@ -215,8 +219,9 @@ open class MediaGridFragment(private val kind: String) : Fragment() {
 
     private fun onCategories(list: List<Triple<String, String, Boolean>>) {
         if (_b == null) return
-        val visible = !prefs.parentalEnabled || prefs.showRestrictedCategories
-        categories = list.filter { visible || !prefs.isCategoryRestricted(kind, it.first, it.third) }
+        allRawCategories = list
+        val parentalOn = ParentalFilter.isActive(prefs)
+        categories = list.filter { !parentalOn || !prefs.isCategoryRestricted(kind, it.first, it.third) }
             .map { it.first to it.second }
         val labels = ArrayList<String>(categories.size + 1)
         labels.add(getString(R.string.filter_all))
@@ -320,18 +325,21 @@ open class MediaGridFragment(private val kind: String) : Fragment() {
         b.empty.visibility = View.GONE
 
         loadJob = viewLifecycleOwner.lifecycleScope.launch {
+            val blocked = if (ParentalFilter.isActive(prefs)) ParentalFilter.sqlBlockedArg(prefs, kind) else null
             val snapshot = withContext(Dispatchers.IO) {
-                val favs = db.favoriteDao().ids(profileId, kind).toSet()
-                val countsRaw = if (kind == "movie") db.movieDao().categoryCounts(profileId)
-                else db.seriesDao().categoryCounts(profileId)
+                val rawFavs = db.favoriteDao().list(profileId, kind)
+                val favs = ParentalFilter.filterFavorites(db, profileId, prefs, rawFavs).map { it.streamId }.toSet()
+                val countsRaw = if (kind == "movie") {
+                    if (blocked != null) db.movieDao().categoryCountsFiltered(profileId, blocked)
+                    else db.movieDao().categoryCounts(profileId)
+                } else {
+                    if (blocked != null) db.seriesDao().categoryCountsFiltered(profileId, blocked)
+                    else db.seriesDao().categoryCounts(profileId)
+                }
                 val counts = countsRaw.associate { it.categoryId to it.cnt }
                 val total = counts.values.sum()
-                val featured = fetchFeatured(favs)
-                if (cat.isEmpty()) {
-                    Triple(favs, counts, Pair(total, featured))
-                } else {
-                    Triple(favs, counts, Pair(total, featured))
-                }
+                val featured = fetchFeatured(favs, blocked)
+                Triple(favs, counts, Pair(total, featured))
             }
             if (_b == null) return@launch
             favIds = snapshot.first
@@ -346,14 +354,19 @@ open class MediaGridFragment(private val kind: String) : Fragment() {
 
             if (searchQuery.isNotEmpty()) {
                 val q = searchQuery
+                val blocked = if (ParentalFilter.isActive(prefs)) ParentalFilter.sqlBlockedArg(prefs, kind) else null
                 if (bodyMode != MODE_GRID) attachAdapter(MODE_GRID)
                 val results = withContext(Dispatchers.IO) {
                     if (kind == "movie") {
-                        db.movieDao().search(profileId, q).map { m ->
+                        val list = if (blocked != null) db.movieDao().searchFiltered(profileId, q, blocked)
+                        else db.movieDao().search(profileId, q)
+                        list.map { m ->
                             PosterItem("movie", m.streamId, m.name, "", m.icon, m.rating, 0, favIds.contains(m.streamId))
                         }
                     } else {
-                        db.seriesDao().search(profileId, q).map { s ->
+                        val list = if (blocked != null) db.seriesDao().searchFiltered(profileId, q, blocked)
+                        else db.seriesDao().search(profileId, q)
+                        list.map { s ->
                             PosterItem("series", s.seriesId, s.name, s.genre, s.cover, s.rating, 0, favIds.contains(s.seriesId))
                         }
                     }
@@ -389,9 +402,16 @@ open class MediaGridFragment(private val kind: String) : Fragment() {
             } else {
                 if (bodyMode != MODE_GRID) attachAdapter(MODE_GRID)
                 posterAdapter?.submit(emptyList())
+                val blocked = if (ParentalFilter.isActive(prefs)) ParentalFilter.sqlBlockedArg(prefs, kind) else null
                 selectedCategoryTotal = if (cat == CATEGORY_FAV) favIds.size else withContext(Dispatchers.IO) {
-                    if (kind == "movie") db.movieDao().countInCategory(profileId, if (cat == CATEGORY_UNCATEGORIZED) "" else cat)
-                    else db.seriesDao().countInCategory(profileId, if (cat == CATEGORY_UNCATEGORIZED) "" else cat)
+                    val sqlCat = if (cat == CATEGORY_UNCATEGORIZED) "" else cat
+                    if (kind == "movie") {
+                        if (blocked != null) db.movieDao().countInCategoryFiltered(profileId, sqlCat, blocked)
+                        else db.movieDao().countInCategory(profileId, sqlCat)
+                    } else {
+                        if (blocked != null) db.seriesDao().countInCategoryFiltered(profileId, sqlCat, blocked)
+                        else db.seriesDao().countInCategory(profileId, sqlCat)
+                    }
                 }
                 headerAdapter?.setCountText(formatCount(selectedCategoryTotal))
                 hasMorePages = selectedCategoryTotal > 0
@@ -451,21 +471,30 @@ open class MediaGridFragment(private val kind: String) : Fragment() {
         }
     }
 
-    private suspend fun fetchFeatured(favs: Set<String>): List<PosterItem> {
+    private suspend fun fetchFeatured(favs: Set<String>, blocked: List<String>?): List<PosterItem> {
         return if (kind == "movie") {
-            db.movieDao().topFeatured(profileId, 8).map { m ->
+            val list = if (blocked != null) db.movieDao().topFeaturedFiltered(profileId, 8, blocked)
+            else db.movieDao().topFeatured(profileId, 8)
+            list.map { m ->
                 PosterItem("movie", m.streamId, m.name, "", m.icon, m.rating, 0, favs.contains(m.streamId))
             }
         } else {
-            db.seriesDao().topFeatured(profileId, 8).map { s ->
+            val list = if (blocked != null) db.seriesDao().topFeaturedFiltered(profileId, 8, blocked)
+            else db.seriesDao().topFeatured(profileId, 8)
+            list.map { s ->
                 PosterItem("series", s.seriesId, s.name, s.plot.ifBlank { s.genre }, s.backdrop.ifBlank { s.cover }, s.rating, 0, favs.contains(s.seriesId))
             }
         }
     }
 
     private suspend fun fetchPage(categoryId: String, sort: String, limit: Int, offset: Int, favs: Set<String>): List<PosterItem> {
+        val blocked = if (ParentalFilter.isActive(prefs)) ParentalFilter.sqlBlockedArg(prefs, kind) else null
         return if (kind == "movie") {
-            val list = when (sort) {
+            val list = if (blocked != null) when (sort) {
+                "rating" -> db.movieDao().pageByRatingFiltered(profileId, categoryId, limit, offset, blocked)
+                "added" -> db.movieDao().pageByAddedFiltered(profileId, categoryId, limit, offset, blocked)
+                else -> db.movieDao().pageByNameFiltered(profileId, categoryId, limit, offset, blocked)
+            } else when (sort) {
                 "rating" -> db.movieDao().pageByRating(profileId, categoryId, limit, offset)
                 "added" -> db.movieDao().pageByAdded(profileId, categoryId, limit, offset)
                 else -> db.movieDao().pageByName(profileId, categoryId, limit, offset)
@@ -474,7 +503,11 @@ open class MediaGridFragment(private val kind: String) : Fragment() {
                 PosterItem("movie", m.streamId, m.name, "", m.icon, m.rating, 0, favs.contains(m.streamId))
             }
         } else {
-            val list = when (sort) {
+            val list = if (blocked != null) when (sort) {
+                "rating" -> db.seriesDao().pageByRatingFiltered(profileId, categoryId, limit, offset, blocked)
+                "added" -> db.seriesDao().pageByAddedFiltered(profileId, categoryId, limit, offset, blocked)
+                else -> db.seriesDao().pageByNameFiltered(profileId, categoryId, limit, offset, blocked)
+            } else when (sort) {
                 "rating" -> db.seriesDao().pageByRating(profileId, categoryId, limit, offset)
                 "added" -> db.seriesDao().pageByAdded(profileId, categoryId, limit, offset)
                 else -> db.seriesDao().pageByName(profileId, categoryId, limit, offset)
@@ -523,13 +556,18 @@ open class MediaGridFragment(private val kind: String) : Fragment() {
         super.onResume()
         if (_b != null && hasLoadedOnce) {
             val active = prefs.activeProfileId
-            if (active != profileId) {
+            val sig = ParentalFilter.signature(prefs)
+            if (active != profileId || sig != lastParentalSig) {
                 profileId = active
+                lastParentalSig = sig
                 rowCache.evictAll()
-                reload()
+                onCategories(allRawCategories)
             } else {
                 viewLifecycleOwner.lifecycleScope.launch {
-                    val latestFavs = withContext(Dispatchers.IO) { db.favoriteDao().ids(profileId, kind).toSet() }
+                    val latestFavs = withContext(Dispatchers.IO) {
+                        ParentalFilter.filterFavorites(db, profileId, prefs, db.favoriteDao().list(profileId, kind))
+                            .map { it.streamId }.toSet()
+                    }
                     if (latestFavs != favIds) {
                         rowCache.evictAll()
                         reload()

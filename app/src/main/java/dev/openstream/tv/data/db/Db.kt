@@ -413,6 +413,88 @@ interface LiveDao {
     @Query("SELECT s.* FROM live_streams s WHERE s.profileId = :profileId AND s.categoryId = :categoryId AND s.epgChannelId != '' ORDER BY RANDOM() LIMIT 1")
     suspend fun randomStreamInCategoryWithEpgId(profileId: Long, categoryId: String): LiveStreamEntity?
 
+    // Parental-filtered live queries (constant O(1) memory even on 300k+ channels).
+    @Query("SELECT categoryId, COUNT(*) AS cnt FROM live_streams s WHERE s.profileId = :profileId AND s.isAdult = 0 AND s.categoryId NOT IN (:blocked) AND NOT EXISTS (SELECT 1 FROM live_categories pc WHERE pc.profileId = s.profileId AND pc.categoryId = s.categoryId AND pc.restricted = 1) GROUP BY s.categoryId")
+    suspend fun categoryCountsFiltered(profileId: Long, blocked: List<String>): List<CategoryCount>
+
+    @Query("SELECT categoryId, COUNT(*) AS cnt FROM live_streams s WHERE s.profileId = :profileId AND s.isAdult = 0 AND s.categoryId NOT IN (:blocked) AND NOT EXISTS (SELECT 1 FROM live_categories pc WHERE pc.profileId = s.profileId AND pc.categoryId = s.categoryId AND pc.restricted = 1) AND s.epgChannelId != '' AND EXISTS (SELECT 1 FROM epg e WHERE e.profileId = s.profileId AND e.channelId = s.epgChannelId) GROUP BY s.categoryId")
+    suspend fun categoryCountsWithEpgFiltered(profileId: Long, blocked: List<String>): List<CategoryCount>
+
+    @Query("SELECT categoryId, COUNT(*) AS cnt FROM live_streams s WHERE s.profileId = :profileId AND s.isAdult = 0 AND s.categoryId NOT IN (:blocked) AND NOT EXISTS (SELECT 1 FROM live_categories pc WHERE pc.profileId = s.profileId AND pc.categoryId = s.categoryId AND pc.restricted = 1) AND s.epgChannelId != '' GROUP BY s.categoryId")
+    suspend fun categoryCountsWithEpgIdFiltered(profileId: Long, blocked: List<String>): List<CategoryCount>
+
+    @Query("SELECT COUNT(*) FROM live_streams s WHERE s.profileId = :profileId AND s.isAdult = 0 AND s.categoryId NOT IN (:blocked) AND NOT EXISTS (SELECT 1 FROM live_categories pc WHERE pc.profileId = s.profileId AND pc.categoryId = s.categoryId AND pc.restricted = 1)")
+    suspend fun countFiltered(profileId: Long, blocked: List<String>): Int
+
+    @Query("SELECT COUNT(*) FROM live_streams s WHERE s.profileId = :profileId AND s.isAdult = 0 AND s.categoryId NOT IN (:blocked) AND NOT EXISTS (SELECT 1 FROM live_categories pc WHERE pc.profileId = s.profileId AND pc.categoryId = s.categoryId AND pc.restricted = 1) AND s.epgChannelId != '' AND EXISTS (SELECT 1 FROM epg e WHERE e.profileId = s.profileId AND e.channelId = s.epgChannelId)")
+    suspend fun countWithEpgFiltered(profileId: Long, blocked: List<String>): Int
+
+    @Query("SELECT COUNT(*) FROM live_streams s WHERE s.profileId = :profileId AND s.isAdult = 0 AND s.categoryId NOT IN (:blocked) AND NOT EXISTS (SELECT 1 FROM live_categories pc WHERE pc.profileId = s.profileId AND pc.categoryId = s.categoryId AND pc.restricted = 1) AND s.epgChannelId != ''")
+    suspend fun countWithEpgIdFiltered(profileId: Long, blocked: List<String>): Int
+
+    @Query("SELECT s.* FROM live_streams s WHERE s.profileId = :profileId AND (:categoryId = '' OR s.categoryId = :categoryId) AND s.isAdult = 0 AND s.categoryId NOT IN (:blocked) AND NOT EXISTS (SELECT 1 FROM live_categories pc WHERE pc.profileId = s.profileId AND pc.categoryId = s.categoryId AND pc.restricted = 1) ORDER BY s.position ASC, s.name COLLATE NOCASE ASC")
+    suspend fun streamsFiltered(profileId: Long, categoryId: String, blocked: List<String>): List<LiveStreamEntity>
+
+    @Query("SELECT s.* FROM live_streams s WHERE s.profileId = :profileId AND (:categoryId = '' OR s.categoryId = :categoryId) AND s.isAdult = 0 AND s.categoryId NOT IN (:blocked) AND NOT EXISTS (SELECT 1 FROM live_categories pc WHERE pc.profileId = s.profileId AND pc.categoryId = s.categoryId AND pc.restricted = 1) AND s.epgChannelId != '' AND EXISTS (SELECT 1 FROM epg e WHERE e.profileId = s.profileId AND e.channelId = s.epgChannelId) ORDER BY s.position ASC, s.name COLLATE NOCASE ASC")
+    suspend fun streamsWithEpgFiltered(profileId: Long, categoryId: String, blocked: List<String>): List<LiveStreamEntity>
+
+    @Query("SELECT s.* FROM live_streams s WHERE s.profileId = :profileId AND (:categoryId = '' OR s.categoryId = :categoryId) AND s.isAdult = 0 AND s.categoryId NOT IN (:blocked) AND NOT EXISTS (SELECT 1 FROM live_categories pc WHERE pc.profileId = s.profileId AND pc.categoryId = s.categoryId AND pc.restricted = 1) AND s.epgChannelId != '' ORDER BY s.position ASC, s.name COLLATE NOCASE ASC")
+    suspend fun streamsWithEpgIdFiltered(profileId: Long, categoryId: String, blocked: List<String>): List<LiveStreamEntity>
+
+    @Query("SELECT s.* FROM live_streams s WHERE s.profileId = :profileId AND (:categoryId = '' OR s.categoryId = :categoryId) AND s.isAdult = 0 AND s.categoryId NOT IN (:blocked) AND NOT EXISTS (SELECT 1 FROM live_categories pc WHERE pc.profileId = s.profileId AND pc.categoryId = s.categoryId AND pc.restricted = 1) ORDER BY s.position ASC, s.name COLLATE NOCASE ASC LIMIT :limit OFFSET :offset")
+    suspend fun streamsPageFiltered(profileId: Long, categoryId: String, limit: Int, offset: Int, blocked: List<String>): List<LiveStreamEntity>
+
+    @Query("SELECT s.* FROM live_streams s WHERE s.profileId = :profileId AND (:categoryId = '' OR s.categoryId = :categoryId) AND s.isAdult = 0 AND s.categoryId NOT IN (:blocked) AND NOT EXISTS (SELECT 1 FROM live_categories pc WHERE pc.profileId = s.profileId AND pc.categoryId = s.categoryId AND pc.restricted = 1) AND s.epgChannelId != '' AND EXISTS (SELECT 1 FROM epg e WHERE e.profileId = s.profileId AND e.channelId = s.epgChannelId) ORDER BY s.position ASC, s.name COLLATE NOCASE ASC LIMIT :limit OFFSET :offset")
+    suspend fun streamsPageWithEpgFiltered(profileId: Long, categoryId: String, limit: Int, offset: Int, blocked: List<String>): List<LiveStreamEntity>
+
+    @Query("SELECT s.* FROM live_streams s WHERE s.profileId = :profileId AND (:categoryId = '' OR s.categoryId = :categoryId) AND s.isAdult = 0 AND s.categoryId NOT IN (:blocked) AND NOT EXISTS (SELECT 1 FROM live_categories pc WHERE pc.profileId = s.profileId AND pc.categoryId = s.categoryId AND pc.restricted = 1) AND s.epgChannelId != '' ORDER BY s.position ASC, s.name COLLATE NOCASE ASC LIMIT :limit OFFSET :offset")
+    suspend fun streamsPageWithEpgIdFiltered(profileId: Long, categoryId: String, limit: Int, offset: Int, blocked: List<String>): List<LiveStreamEntity>
+
+    @Query("SELECT s.* FROM live_streams s WHERE s.profileId = :profileId AND s.name LIKE '%' || :query || '%' AND s.isAdult = 0 AND s.categoryId NOT IN (:blocked) AND NOT EXISTS (SELECT 1 FROM live_categories pc WHERE pc.profileId = s.profileId AND pc.categoryId = s.categoryId AND pc.restricted = 1) ORDER BY s.name COLLATE NOCASE ASC LIMIT 250")
+    suspend fun searchFiltered(profileId: Long, query: String, blocked: List<String>): List<LiveStreamEntity>
+
+    @Query("SELECT s.* FROM live_streams s WHERE s.profileId = :profileId AND s.name LIKE '%' || :query || '%' AND s.isAdult = 0 AND s.categoryId NOT IN (:blocked) AND NOT EXISTS (SELECT 1 FROM live_categories pc WHERE pc.profileId = s.profileId AND pc.categoryId = s.categoryId AND pc.restricted = 1) AND s.epgChannelId != '' AND EXISTS (SELECT 1 FROM epg e WHERE e.profileId = s.profileId AND e.channelId = s.epgChannelId) ORDER BY s.name COLLATE NOCASE ASC LIMIT 250")
+    suspend fun searchWithEpgFiltered(profileId: Long, query: String, blocked: List<String>): List<LiveStreamEntity>
+
+    @Query("SELECT s.* FROM live_streams s WHERE s.profileId = :profileId AND s.name LIKE '%' || :query || '%' AND s.isAdult = 0 AND s.categoryId NOT IN (:blocked) AND NOT EXISTS (SELECT 1 FROM live_categories pc WHERE pc.profileId = s.profileId AND pc.categoryId = s.categoryId AND pc.restricted = 1) AND s.epgChannelId != '' ORDER BY s.name COLLATE NOCASE ASC LIMIT 250")
+    suspend fun searchWithEpgIdFiltered(profileId: Long, query: String, blocked: List<String>): List<LiveStreamEntity>
+
+    @Query("SELECT s.* FROM live_streams s WHERE s.profileId = :profileId AND s.isAdult = 0 AND s.categoryId NOT IN (:blocked) AND NOT EXISTS (SELECT 1 FROM live_categories pc WHERE pc.profileId = s.profileId AND pc.categoryId = s.categoryId AND pc.restricted = 1) ORDER BY s.id ASC LIMIT 1 OFFSET :offset")
+    suspend fun streamAtOffsetFiltered(profileId: Long, offset: Int, blocked: List<String>): LiveStreamEntity?
+
+    @Query("SELECT s.* FROM live_streams s WHERE s.profileId = :profileId AND s.isAdult = 0 AND s.categoryId NOT IN (:blocked) AND NOT EXISTS (SELECT 1 FROM live_categories pc WHERE pc.profileId = s.profileId AND pc.categoryId = s.categoryId AND pc.restricted = 1) AND s.epgChannelId != '' AND EXISTS (SELECT 1 FROM epg e WHERE e.profileId = s.profileId AND e.channelId = s.epgChannelId) ORDER BY s.id ASC LIMIT 1 OFFSET :offset")
+    suspend fun streamAtOffsetWithEpgFiltered(profileId: Long, offset: Int, blocked: List<String>): LiveStreamEntity?
+
+    @Query("SELECT s.* FROM live_streams s WHERE s.profileId = :profileId AND s.isAdult = 0 AND s.categoryId NOT IN (:blocked) AND NOT EXISTS (SELECT 1 FROM live_categories pc WHERE pc.profileId = s.profileId AND pc.categoryId = s.categoryId AND pc.restricted = 1) AND s.epgChannelId != '' ORDER BY s.id ASC LIMIT 1 OFFSET :offset")
+    suspend fun streamAtOffsetWithEpgIdFiltered(profileId: Long, offset: Int, blocked: List<String>): LiveStreamEntity?
+
+    @Query("SELECT COUNT(*) FROM live_streams s WHERE s.profileId = :profileId AND s.id < :rowId AND s.isAdult = 0 AND s.categoryId NOT IN (:blocked) AND NOT EXISTS (SELECT 1 FROM live_categories pc WHERE pc.profileId = s.profileId AND pc.categoryId = s.categoryId AND pc.restricted = 1)")
+    suspend fun streamOffsetFiltered(profileId: Long, rowId: Long, blocked: List<String>): Int
+
+    @Query("SELECT COUNT(*) FROM live_streams s WHERE s.profileId = :profileId AND s.id < :rowId AND s.isAdult = 0 AND s.categoryId NOT IN (:blocked) AND NOT EXISTS (SELECT 1 FROM live_categories pc WHERE pc.profileId = s.profileId AND pc.categoryId = s.categoryId AND pc.restricted = 1) AND s.epgChannelId != '' AND EXISTS (SELECT 1 FROM epg e WHERE e.profileId = s.profileId AND e.channelId = s.epgChannelId)")
+    suspend fun streamOffsetWithEpgFiltered(profileId: Long, rowId: Long, blocked: List<String>): Int
+
+    @Query("SELECT COUNT(*) FROM live_streams s WHERE s.profileId = :profileId AND s.id < :rowId AND s.isAdult = 0 AND s.categoryId NOT IN (:blocked) AND NOT EXISTS (SELECT 1 FROM live_categories pc WHERE pc.profileId = s.profileId AND pc.categoryId = s.categoryId AND pc.restricted = 1) AND s.epgChannelId != ''")
+    suspend fun streamOffsetWithEpgIdFiltered(profileId: Long, rowId: Long, blocked: List<String>): Int
+
+    @Query("SELECT s.* FROM live_streams s WHERE s.profileId = :profileId AND s.isAdult = 0 AND s.categoryId NOT IN (:blocked) AND NOT EXISTS (SELECT 1 FROM live_categories pc WHERE pc.profileId = s.profileId AND pc.categoryId = s.categoryId AND pc.restricted = 1) ORDER BY RANDOM() LIMIT 1")
+    suspend fun randomStreamFiltered(profileId: Long, blocked: List<String>): LiveStreamEntity?
+
+    @Query("SELECT s.* FROM live_streams s WHERE s.profileId = :profileId AND s.isAdult = 0 AND s.categoryId NOT IN (:blocked) AND NOT EXISTS (SELECT 1 FROM live_categories pc WHERE pc.profileId = s.profileId AND pc.categoryId = s.categoryId AND pc.restricted = 1) AND s.epgChannelId != '' AND EXISTS (SELECT 1 FROM epg e WHERE e.profileId = s.profileId AND e.channelId = s.epgChannelId) ORDER BY RANDOM() LIMIT 1")
+    suspend fun randomStreamWithEpgFiltered(profileId: Long, blocked: List<String>): LiveStreamEntity?
+
+    @Query("SELECT s.* FROM live_streams s WHERE s.profileId = :profileId AND s.isAdult = 0 AND s.categoryId NOT IN (:blocked) AND NOT EXISTS (SELECT 1 FROM live_categories pc WHERE pc.profileId = s.profileId AND pc.categoryId = s.categoryId AND pc.restricted = 1) AND s.epgChannelId != '' ORDER BY RANDOM() LIMIT 1")
+    suspend fun randomStreamWithEpgIdFiltered(profileId: Long, blocked: List<String>): LiveStreamEntity?
+
+    @Query("SELECT s.* FROM live_streams s WHERE s.profileId = :profileId AND s.categoryId = :categoryId AND s.isAdult = 0 AND s.categoryId NOT IN (:blocked) AND NOT EXISTS (SELECT 1 FROM live_categories pc WHERE pc.profileId = s.profileId AND pc.categoryId = s.categoryId AND pc.restricted = 1) ORDER BY RANDOM() LIMIT 1")
+    suspend fun randomStreamInCategoryFiltered(profileId: Long, categoryId: String, blocked: List<String>): LiveStreamEntity?
+
+    @Query("SELECT s.* FROM live_streams s WHERE s.profileId = :profileId AND s.categoryId = :categoryId AND s.isAdult = 0 AND s.categoryId NOT IN (:blocked) AND NOT EXISTS (SELECT 1 FROM live_categories pc WHERE pc.profileId = s.profileId AND pc.categoryId = s.categoryId AND pc.restricted = 1) AND s.epgChannelId != '' AND EXISTS (SELECT 1 FROM epg e WHERE e.profileId = s.profileId AND e.channelId = s.epgChannelId) ORDER BY RANDOM() LIMIT 1")
+    suspend fun randomStreamInCategoryWithEpgFiltered(profileId: Long, categoryId: String, blocked: List<String>): LiveStreamEntity?
+
+    @Query("SELECT s.* FROM live_streams s WHERE s.profileId = :profileId AND s.categoryId = :categoryId AND s.isAdult = 0 AND s.categoryId NOT IN (:blocked) AND NOT EXISTS (SELECT 1 FROM live_categories pc WHERE pc.profileId = s.profileId AND pc.categoryId = s.categoryId AND pc.restricted = 1) AND s.epgChannelId != '' ORDER BY RANDOM() LIMIT 1")
+    suspend fun randomStreamInCategoryWithEpgIdFiltered(profileId: Long, categoryId: String, blocked: List<String>): LiveStreamEntity?
+
     @Query("DELETE FROM live_streams WHERE profileId = :profileId")
     suspend fun clearStreams(profileId: Long)
 
@@ -472,6 +554,31 @@ interface MovieDao {
 
     @Query("SELECT * FROM movie_streams WHERE profileId = :profileId ORDER BY CAST(NULLIF(rating, '') AS REAL) DESC, added DESC, id DESC LIMIT :limit")
     suspend fun topFeatured(profileId: Long, limit: Int): List<MovieStreamEntity>
+
+    // Parental-filtered movie queries.
+    @Query("SELECT * FROM movie_streams WHERE profileId = :profileId AND isAdult = 0 AND categoryId NOT IN (:blocked) AND NOT EXISTS (SELECT 1 FROM movie_categories pc WHERE pc.profileId = movie_streams.profileId AND pc.categoryId = movie_streams.categoryId AND pc.restricted = 1) ORDER BY added DESC, id DESC LIMIT :limit")
+    suspend fun recentAllFiltered(profileId: Long, limit: Int, blocked: List<String>): List<MovieStreamEntity>
+
+    @Query("SELECT * FROM movie_streams WHERE profileId = :profileId AND isAdult = 0 AND categoryId NOT IN (:blocked) AND NOT EXISTS (SELECT 1 FROM movie_categories pc WHERE pc.profileId = movie_streams.profileId AND pc.categoryId = movie_streams.categoryId AND pc.restricted = 1) AND name LIKE '%' || :query || '%' ORDER BY name COLLATE NOCASE ASC LIMIT 250")
+    suspend fun searchFiltered(profileId: Long, query: String, blocked: List<String>): List<MovieStreamEntity>
+
+    @Query("SELECT categoryId, COUNT(*) AS cnt FROM movie_streams WHERE profileId = :profileId AND isAdult = 0 AND categoryId NOT IN (:blocked) AND NOT EXISTS (SELECT 1 FROM movie_categories pc WHERE pc.profileId = movie_streams.profileId AND pc.categoryId = movie_streams.categoryId AND pc.restricted = 1) GROUP BY categoryId")
+    suspend fun categoryCountsFiltered(profileId: Long, blocked: List<String>): List<CategoryCount>
+
+    @Query("SELECT * FROM movie_streams WHERE profileId = :profileId AND (:categoryId = '' OR categoryId = :categoryId) AND isAdult = 0 AND categoryId NOT IN (:blocked) AND NOT EXISTS (SELECT 1 FROM movie_categories pc WHERE pc.profileId = movie_streams.profileId AND pc.categoryId = movie_streams.categoryId AND pc.restricted = 1) ORDER BY name COLLATE NOCASE ASC LIMIT :limit OFFSET :offset")
+    suspend fun pageByNameFiltered(profileId: Long, categoryId: String, limit: Int, offset: Int, blocked: List<String>): List<MovieStreamEntity>
+
+    @Query("SELECT * FROM movie_streams WHERE profileId = :profileId AND (:categoryId = '' OR categoryId = :categoryId) AND isAdult = 0 AND categoryId NOT IN (:blocked) AND NOT EXISTS (SELECT 1 FROM movie_categories pc WHERE pc.profileId = movie_streams.profileId AND pc.categoryId = movie_streams.categoryId AND pc.restricted = 1) ORDER BY CAST(NULLIF(rating, '') AS REAL) DESC, name COLLATE NOCASE ASC LIMIT :limit OFFSET :offset")
+    suspend fun pageByRatingFiltered(profileId: Long, categoryId: String, limit: Int, offset: Int, blocked: List<String>): List<MovieStreamEntity>
+
+    @Query("SELECT * FROM movie_streams WHERE profileId = :profileId AND (:categoryId = '' OR categoryId = :categoryId) AND isAdult = 0 AND categoryId NOT IN (:blocked) AND NOT EXISTS (SELECT 1 FROM movie_categories pc WHERE pc.profileId = movie_streams.profileId AND pc.categoryId = movie_streams.categoryId AND pc.restricted = 1) ORDER BY added DESC, id DESC LIMIT :limit OFFSET :offset")
+    suspend fun pageByAddedFiltered(profileId: Long, categoryId: String, limit: Int, offset: Int, blocked: List<String>): List<MovieStreamEntity>
+
+    @Query("SELECT * FROM movie_streams WHERE profileId = :profileId AND isAdult = 0 AND categoryId NOT IN (:blocked) AND NOT EXISTS (SELECT 1 FROM movie_categories pc WHERE pc.profileId = movie_streams.profileId AND pc.categoryId = movie_streams.categoryId AND pc.restricted = 1) ORDER BY CAST(NULLIF(rating, '') AS REAL) DESC, added DESC, id DESC LIMIT :limit")
+    suspend fun topFeaturedFiltered(profileId: Long, limit: Int, blocked: List<String>): List<MovieStreamEntity>
+
+    @Query("SELECT COUNT(*) FROM movie_streams WHERE profileId = :profileId AND (:categoryId = '' OR categoryId = :categoryId) AND isAdult = 0 AND categoryId NOT IN (:blocked) AND NOT EXISTS (SELECT 1 FROM movie_categories pc WHERE pc.profileId = movie_streams.profileId AND pc.categoryId = movie_streams.categoryId AND pc.restricted = 1)")
+    suspend fun countInCategoryFiltered(profileId: Long, categoryId: String, blocked: List<String>): Int
 
     @Query("SELECT COUNT(*) FROM movie_streams WHERE profileId = :profileId AND (:categoryId = '' OR categoryId = :categoryId)")
     suspend fun countInCategory(profileId: Long, categoryId: String): Int
@@ -538,6 +645,31 @@ interface SeriesDao {
 
     @Query("SELECT * FROM series_streams WHERE profileId = :profileId ORDER BY CAST(NULLIF(rating, '') AS REAL) DESC, lastModified DESC, id DESC LIMIT :limit")
     suspend fun topFeatured(profileId: Long, limit: Int): List<SeriesStreamEntity>
+
+    // Parental-filtered series queries.
+    @Query("SELECT * FROM series_streams WHERE profileId = :profileId AND isAdult = 0 AND categoryId NOT IN (:blocked) AND NOT EXISTS (SELECT 1 FROM series_categories pc WHERE pc.profileId = series_streams.profileId AND pc.categoryId = series_streams.categoryId AND pc.restricted = 1) ORDER BY lastModified DESC, id DESC LIMIT :limit")
+    suspend fun recentAllFiltered(profileId: Long, limit: Int, blocked: List<String>): List<SeriesStreamEntity>
+
+    @Query("SELECT * FROM series_streams WHERE profileId = :profileId AND isAdult = 0 AND categoryId NOT IN (:blocked) AND NOT EXISTS (SELECT 1 FROM series_categories pc WHERE pc.profileId = series_streams.profileId AND pc.categoryId = series_streams.categoryId AND pc.restricted = 1) AND name LIKE '%' || :query || '%' ORDER BY name COLLATE NOCASE ASC LIMIT 250")
+    suspend fun searchFiltered(profileId: Long, query: String, blocked: List<String>): List<SeriesStreamEntity>
+
+    @Query("SELECT categoryId, COUNT(*) AS cnt FROM series_streams WHERE profileId = :profileId AND isAdult = 0 AND categoryId NOT IN (:blocked) AND NOT EXISTS (SELECT 1 FROM series_categories pc WHERE pc.profileId = series_streams.profileId AND pc.categoryId = series_streams.categoryId AND pc.restricted = 1) GROUP BY categoryId")
+    suspend fun categoryCountsFiltered(profileId: Long, blocked: List<String>): List<CategoryCount>
+
+    @Query("SELECT * FROM series_streams WHERE profileId = :profileId AND (:categoryId = '' OR categoryId = :categoryId) AND isAdult = 0 AND categoryId NOT IN (:blocked) AND NOT EXISTS (SELECT 1 FROM series_categories pc WHERE pc.profileId = series_streams.profileId AND pc.categoryId = series_streams.categoryId AND pc.restricted = 1) ORDER BY name COLLATE NOCASE ASC LIMIT :limit OFFSET :offset")
+    suspend fun pageByNameFiltered(profileId: Long, categoryId: String, limit: Int, offset: Int, blocked: List<String>): List<SeriesStreamEntity>
+
+    @Query("SELECT * FROM series_streams WHERE profileId = :profileId AND (:categoryId = '' OR categoryId = :categoryId) AND isAdult = 0 AND categoryId NOT IN (:blocked) AND NOT EXISTS (SELECT 1 FROM series_categories pc WHERE pc.profileId = series_streams.profileId AND pc.categoryId = series_streams.categoryId AND pc.restricted = 1) ORDER BY CAST(NULLIF(rating, '') AS REAL) DESC, name COLLATE NOCASE ASC LIMIT :limit OFFSET :offset")
+    suspend fun pageByRatingFiltered(profileId: Long, categoryId: String, limit: Int, offset: Int, blocked: List<String>): List<SeriesStreamEntity>
+
+    @Query("SELECT * FROM series_streams WHERE profileId = :profileId AND (:categoryId = '' OR categoryId = :categoryId) AND isAdult = 0 AND categoryId NOT IN (:blocked) AND NOT EXISTS (SELECT 1 FROM series_categories pc WHERE pc.profileId = series_streams.profileId AND pc.categoryId = series_streams.categoryId AND pc.restricted = 1) ORDER BY lastModified DESC, id DESC LIMIT :limit OFFSET :offset")
+    suspend fun pageByAddedFiltered(profileId: Long, categoryId: String, limit: Int, offset: Int, blocked: List<String>): List<SeriesStreamEntity>
+
+    @Query("SELECT * FROM series_streams WHERE profileId = :profileId AND isAdult = 0 AND categoryId NOT IN (:blocked) AND NOT EXISTS (SELECT 1 FROM series_categories pc WHERE pc.profileId = series_streams.profileId AND pc.categoryId = series_streams.categoryId AND pc.restricted = 1) ORDER BY CAST(NULLIF(rating, '') AS REAL) DESC, lastModified DESC, id DESC LIMIT :limit")
+    suspend fun topFeaturedFiltered(profileId: Long, limit: Int, blocked: List<String>): List<SeriesStreamEntity>
+
+    @Query("SELECT COUNT(*) FROM series_streams WHERE profileId = :profileId AND (:categoryId = '' OR categoryId = :categoryId) AND isAdult = 0 AND categoryId NOT IN (:blocked) AND NOT EXISTS (SELECT 1 FROM series_categories pc WHERE pc.profileId = series_streams.profileId AND pc.categoryId = series_streams.categoryId AND pc.restricted = 1)")
+    suspend fun countInCategoryFiltered(profileId: Long, categoryId: String, blocked: List<String>): Int
 
     @Query("SELECT COUNT(*) FROM series_streams WHERE profileId = :profileId AND (:categoryId = '' OR categoryId = :categoryId)")
     suspend fun countInCategory(profileId: Long, categoryId: String): Int
@@ -646,6 +778,9 @@ interface RecentLiveDao {
 interface ContinueDao {
     @Query("SELECT * FROM continue_watching WHERE profileId = :profileId AND (positionMs > 0 OR completed = 1) ORDER BY updatedAt DESC LIMIT :limit")
     fun observe(profileId: Long, limit: Int): Flow<List<ContinueWatchingEntity>>
+
+    @Query("SELECT * FROM continue_watching WHERE profileId = :profileId AND (positionMs > 0 OR completed = 1) ORDER BY updatedAt DESC LIMIT :limit")
+    suspend fun list(profileId: Long, limit: Int): List<ContinueWatchingEntity>
 
     @Query("SELECT * FROM continue_watching WHERE profileId = :profileId AND kind = :kind AND streamId = :streamId LIMIT 1")
     suspend fun find(profileId: Long, kind: String, streamId: String): ContinueWatchingEntity?

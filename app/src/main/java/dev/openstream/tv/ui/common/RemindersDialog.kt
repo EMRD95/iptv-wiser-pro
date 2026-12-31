@@ -4,8 +4,10 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import dev.openstream.tv.R
 import dev.openstream.tv.data.db.AppDatabase
+import dev.openstream.tv.data.prefs.AppPrefs
 import dev.openstream.tv.notifications.ReminderScheduler
 import dev.openstream.tv.util.Format
+import dev.openstream.tv.util.ParentalFilter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -16,7 +18,10 @@ object RemindersDialog {
     fun show(activity: AppCompatActivity, db: AppDatabase, profileId: Long) {
         if (profileId == 0L) return
         activity.lifecycleScope.launch {
-            val list = withContext(Dispatchers.IO) { db.reminderDao().list(profileId) }
+            val prefs = AppPrefs(activity)
+            val list = withContext(Dispatchers.IO) {
+                ParentalFilter.filterReminders(db, profileId, prefs, db.reminderDao().list(profileId))
+            }
             if (list.isEmpty()) {
                 Dialogs.info(
                     activity,

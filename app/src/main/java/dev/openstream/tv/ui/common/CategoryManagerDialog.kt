@@ -15,6 +15,8 @@ import dev.openstream.tv.data.db.AppDatabase
 import dev.openstream.tv.data.prefs.AppPrefs
 import dev.openstream.tv.databinding.DialogManageCategoriesBinding
 import dev.openstream.tv.databinding.ItemManageCategoryBinding
+import dev.openstream.tv.util.ParentalFilter
+import dev.openstream.tv.util.isCategoryRestricted
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -171,11 +173,18 @@ object CategoryManagerDialog {
             updateTabStyles()
             updateUndoButton()
             activity.lifecycleScope.launch {
+                val parentalOn = ParentalFilter.isActive(prefs)
                 val loaded = withContext(Dispatchers.IO) {
                     when (kind) {
-                        "live" -> db.liveDao().categories(profileId).map { CatItem(it.id, it.categoryId, it.name, it.hidden, it.position) }
-                        "movie" -> db.movieDao().categories(profileId).map { CatItem(it.id, it.categoryId, it.name, it.hidden, it.position) }
-                        else -> db.seriesDao().categories(profileId).map { CatItem(it.id, it.categoryId, it.name, it.hidden, it.position) }
+                        "live" -> db.liveDao().categories(profileId)
+                            .filter { !parentalOn || !prefs.isCategoryRestricted("live", it.categoryId, it.restricted) }
+                            .map { CatItem(it.id, it.categoryId, it.name, it.hidden, it.position) }
+                        "movie" -> db.movieDao().categories(profileId)
+                            .filter { !parentalOn || !prefs.isCategoryRestricted("movie", it.categoryId, it.restricted) }
+                            .map { CatItem(it.id, it.categoryId, it.name, it.hidden, it.position) }
+                        else -> db.seriesDao().categories(profileId)
+                            .filter { !parentalOn || !prefs.isCategoryRestricted("series", it.categoryId, it.restricted) }
+                            .map { CatItem(it.id, it.categoryId, it.name, it.hidden, it.position) }
                     }
                 }
                 items.clear()
