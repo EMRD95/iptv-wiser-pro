@@ -51,6 +51,15 @@ class SettingsActivity : AppCompatActivity() {
         const val SECTION_METADATA = 6
         const val SECTION_LANGUAGE = 7
 
+        internal fun filterParentalCategories(
+            entries: List<Pair<String, String>>,
+            query: String
+        ): List<Pair<String, String>> {
+            val q = query.trim()
+            if (q.isEmpty()) return entries
+            return entries.filter { (_, label) -> label.contains(q, ignoreCase = true) }
+        }
+
         val LICENSE_TEXT = """
             IPTV Wiser Pro is free software: you can redistribute it and/or modify it under the terms of the
             GNU General Public License as published by the Free Software Foundation, either version 3 of the
@@ -534,30 +543,112 @@ class SettingsActivity : AppCompatActivity() {
         val id = prefs.activeProfileId
         lifecycleScope.launch {
             val entries = withContext(Dispatchers.IO) {
-                val out = ArrayList<Triple<String, String, String>>()
-                db.liveDao().categories(id).forEach { out.add(Triple("live:" + it.categoryId, "[Live] " + it.name, "live:" + it.categoryId)) }
-                db.movieDao().categories(id).forEach { out.add(Triple("movie:" + it.categoryId, "[Movies] " + it.name, "movie:" + it.categoryId)) }
-                db.seriesDao().categories(id).forEach { out.add(Triple("series:" + it.categoryId, "[Series] " + it.name, "series:" + it.categoryId)) }
+                val out = ArrayList<Pair<String, String>>()
+                db.liveDao().categories(id).forEach { out.add("live:${it.categoryId}" to "[Live] ${it.name}") }
+                db.movieDao().categories(id).forEach { out.add("movie:${it.categoryId}" to "[Movies] ${it.name}") }
+                db.seriesDao().categories(id).forEach { out.add("series:${it.categoryId}" to "[Series] ${it.name}") }
                 out
             }
             if (entries.isEmpty()) {
                 ToastHelper.show(this@SettingsActivity, getString(R.string.error_no_content))
                 return@launch
             }
-            val labels = entries.map { it.second }.toTypedArray()
-            val restricted = prefs.restrictedCategories
-            val checked = entries.map { restricted.contains(it.first) }.toBooleanArray()
-            MaterialAlertDialogBuilder(this@SettingsActivity)
+
+            val binding = dev.openstream.tv.databinding.DialogParentalCategoriesBinding.inflate(layoutInflater)
+            val selectedKeys = HashSet(prefs.restrictedCategories)
+            val adapter = ParentalCategoryAdapter(
+                selectedKeys = selectedKeys,
+                onToggle = { key ->
+                    if (!selectedKeys.add(key)) selectedKeys.remove(key)
+                }
+            )
+            binding.categoriesList.layoutManager = LinearLayoutManager(this@SettingsActivity)
+            binding.categoriesList.itemAnimator = null
+            binding.categoriesList.preserveFocusAfterLayout = true
+            binding.categoriesList.adapter = adapter
+
+            fun applyFilter(raw: String) {
+                val filtered = filterParentalCategories(entries, raw)
+                adapter.submit(filtered)
+                binding.btnClearSearch.visibility = if (raw.isEmpty()) View.GONE else View.VISIBLE
+                binding.emptyText.visibility = if (filtered.isEmpty()) View.VISIBLE else View.GONE
+                binding.categoriesList.visibility = if (filtered.isEmpty()) View.GONE else View.VISIBLE
+                if (filtered.isNotEmpty()) binding.categoriesList.scrollToPosition(0)
+            }
+
+            applyFilter("")
+            binding.searchInput.addTextChangedListener(object : android.text.TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+                override fun afterTextChanged(s: android.text.Editable?) {
+                    applyFilter(s?.toString().orEmpty())
+                }
+            })
+            binding.btnClearSearch.setOnClickListener {
+                binding.searchInput.text?.clear()
+                binding.searchInput.requestFocus()
+            }
+            binding.searchInput.setOnEditorActionListener { v, actionId, event ->
+                val isSubmit = actionId == android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH ||
+                    actionId == android.view.inputmethod.EditorInfo.IME_ACTION_DONE ||
+                    (event?.action == android.view.KeyEvent.ACTION_DOWN && event.keyCode == android.view.KeyEvent.KEYCODE_ENTER)
+                if (isSubmit) {
+                    val imm = getSystemService(android.content.Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager
+                    imm?.hideSoftInputFromWindow(v.windowToken, 0)
+                    binding.categoriesList.findViewHolderForAdapterPosition(0)?.itemView?.requestFocus()
+                    true
+                } else false
+            }
+
+            MaterialAlertDialogBuilder(this@SettingsActivity, R.style.Theme_OpenStream_Dialog)
                 .setTitle(R.string.settings_parental_categories)
-                .setMultiChoiceItems(labels, checked) { _, which, isChecked -> checked[which] = isChecked }
+                .setView(binding.root)
                 .setNegativeButton(R.string.cancel, null)
                 .setPositiveButton(R.string.save) { _, _ ->
-                    val set = HashSet<String>()
-                    entries.forEachIndexed { i, e -> if (checked[i]) set.add(e.first) }
-                    prefs.restrictedCategories = set
+                    prefs.restrictedCategories = HashSet(selectedKeys)
                     refresh()
                 }
                 .show()
+        }
+    }
+
+    private class ParentalCategoryAdapter(
+        private val selectedKeys: Set<String>,
+        private val onToggle: (String) -> Unit
+    ) : RecyclerView.Adapter<ParentalCategoryAdapter.VH>() {
+        private var items: List<Pair<String, String>> = emptyList()
+        private val stableIds = HashMap<String, Long>()
+        private var nextId = 1L
+
+        init {
+            setHasStableIds(true)
+        }
+
+        fun submit(newItems: List<Pair<String, String>>) {
+            items = newItems
+            notifyDataSetChanged()
+        }
+
+        override fun getItemId(position: Int): Long {
+            val key = items.getOrNull(position)?.first ?: return RecyclerView.NO_ID
+            return stableIds.getOrPut(key) { nextId++ }
+        }
+
+        override fun getItemCount(): Int = items.size
+
+        class VH(val b: dev.openstream.tv.databinding.ItemParentalCategoryBinding) : RecyclerView.ViewHolder(b.root)
+
+        override fun onCreateViewHolder(parent: android.view.ViewGroup, viewType: Int): VH =
+            VH(dev.openstream.tv.databinding.ItemParentalCategoryBinding.inflate(android.view.LayoutInflater.from(parent.context), parent, false))
+
+        override fun onBindViewHolder(holder: VH, position: Int) {
+            val (key, label) = items[position]
+            holder.b.label.text = label
+            holder.b.checkbox.isChecked = selectedKeys.contains(key)
+            holder.itemView.setOnClickListener {
+                onToggle(key)
+                holder.b.checkbox.isChecked = selectedKeys.contains(key)
+            }
         }
     }
 

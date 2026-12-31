@@ -665,4 +665,70 @@ class UiSmokeTest {
         assertEquals("9004", crossSeason?.episode?.episodeId)
         assertTrue(crossSeason?.isNextAfterCompleted == true)
     }
+
+    @Test
+    fun parentalCategoriesDialogFiltersWithoutLosingSelection() {
+        val sample = listOf(
+            "live:1" to "[Live] News",
+            "live:2" to "[Live] Sports",
+            "movie:10" to "[Movies] Action",
+            "series:20" to "[Series] Drama"
+        )
+        assertEquals(4, SettingsActivity.filterParentalCategories(sample, "  ").size)
+        assertEquals(listOf("movie:10"), SettingsActivity.filterParentalCategories(sample, "action").map { it.first })
+        assertEquals(2, SettingsActivity.filterParentalCategories(sample, "live").size)
+        assertTrue(SettingsActivity.filterParentalCategories(sample, "zzzz").isEmpty())
+
+        app.container.prefs.restrictedCategories = emptySet()
+        val intent = Intent(app, SettingsActivity::class.java)
+            .putExtra(SettingsActivity.EXTRA_SECTION, SettingsActivity.SECTION_PARENTAL)
+        val activity = Robolectric.buildActivity(SettingsActivity::class.java, intent).setup().get()
+        val rows = activity.findViewById<RecyclerView>(R.id.rows)
+        waitFor { rows.adapter != null && rows.adapter!!.itemCount >= 4 }
+        // Row index 2 is "parental_categories".
+        val catRow = rows.findViewHolderForAdapterPosition(2)?.itemView
+        assertNotNull(catRow)
+        catRow!!.performClick()
+        waitFor { org.robolectric.shadows.ShadowAlertDialog.getLatestDialog()?.isShowing == true }
+        val dialog = org.robolectric.shadows.ShadowAlertDialog.getLatestDialog()!!
+        val searchInput = dialog.findViewById<android.widget.EditText>(R.id.searchInput)!!
+        val list = dialog.findViewById<RecyclerView>(R.id.categoriesList)!!
+        val emptyText = dialog.findViewById<View>(R.id.emptyText)!!
+        val clearBtn = dialog.findViewById<View>(R.id.btnClearSearch)!!
+
+        assertEquals(
+            android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH,
+            searchInput.imeOptions and android.view.inputmethod.EditorInfo.IME_MASK_ACTION
+        )
+        waitFor { list.adapter != null && list.adapter!!.itemCount == 4 }
+        assertEquals(View.GONE, clearBtn.visibility)
+
+        // Check first visible item ("[Live] News").
+        list.findViewHolderForAdapterPosition(0)!!.itemView.performClick()
+        idle()
+
+        // Filter to Movies and check "[Movies] Action".
+        searchInput.setText("Action")
+        waitFor { list.adapter!!.itemCount == 1 }
+        assertEquals(View.VISIBLE, clearBtn.visibility)
+        list.findViewHolderForAdapterPosition(0)!!.itemView.performClick()
+        idle()
+
+        // Non-matching query displays empty state.
+        searchInput.setText("nonexistent")
+        waitFor { list.adapter!!.itemCount == 0 }
+        assertEquals(View.VISIBLE, emptyText.visibility)
+        assertEquals(View.GONE, list.visibility)
+
+        // Clear restores all 4 rows.
+        clearBtn.performClick()
+        waitFor { list.adapter!!.itemCount == 4 }
+        assertEquals(View.GONE, emptyText.visibility)
+        assertEquals(View.VISIBLE, list.visibility)
+
+        // Save must retain BOTH selections made across different filter states.
+        dialog.findViewById<android.widget.Button>(android.R.id.button1)!!.performClick()
+        idle()
+        assertEquals(setOf("live:1", "movie:10"), app.container.prefs.restrictedCategories)
+    }
 }
