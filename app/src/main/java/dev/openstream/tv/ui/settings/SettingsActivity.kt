@@ -201,7 +201,6 @@ class SettingsActivity : AppCompatActivity() {
                 SettingRow.Toggle("parental_enabled", getString(R.string.settings_parental_enable), null, prefs.parentalEnabled),
                 SettingRow.Action("parental_pin", if (prefs.pin.isBlank()) getString(R.string.settings_parental_set_pin) else getString(R.string.settings_parental_change_pin), pinsSummary()),
                 SettingRow.Value("parental_categories", getString(R.string.settings_parental_categories), getString(R.string.settings_parental_categories_summary, prefs.restrictedCategories.size)),
-                SettingRow.Toggle("parental_show", getString(R.string.settings_show_locked), getString(R.string.settings_show_locked_summary), prefs.showRestrictedCategories),
                 SettingRow.Action("parental_clear", getString(R.string.settings_parental_clear_pin))
             )
             SECTION_GENERAL -> listOf(
@@ -252,14 +251,26 @@ class SettingsActivity : AppCompatActivity() {
     private fun handleToggle(row: SettingRow.Toggle, checked: Boolean) {
         when (row.key) {
             "parental_enabled" -> {
-                if (checked && prefs.pin.isBlank()) {
-                    ToastHelper.show(this, getString(R.string.settings_parental_set_pin))
-                    setPinFlow { refresh() }
-                    return
+                if (checked) {
+                    if (prefs.pin.isBlank()) {
+                        ToastHelper.show(this, getString(R.string.settings_parental_set_pin))
+                        refresh()
+                        setPinFlow { refresh() }
+                        return
+                    }
+                    prefs.parentalEnabled = true
+                    prefs.showRestrictedCategories = false
+                } else {
+                    if (prefs.pin.isNotBlank()) {
+                        requirePin(onCancel = { refresh() }) {
+                            prefs.parentalEnabled = false
+                            refresh()
+                        }
+                        return
+                    }
+                    prefs.parentalEnabled = false
                 }
-                prefs.parentalEnabled = checked
             }
-            "parental_show" -> prefs.showRestrictedCategories = checked
             "bg_update" -> {
                 prefs.backgroundUpdate = checked
                 BackgroundRefresh.schedule(this)
@@ -332,12 +343,12 @@ class SettingsActivity : AppCompatActivity() {
             "reminders" -> showReminders()
             "parental_pin" -> setPinFlow { refresh() }
             "parental_clear" -> clearPinFlow { refresh() }
-            "parental_categories" -> pickRestrictedCategories()
+            "parental_categories" -> requirePinIfProtected { pickRestrictedCategories() }
             "sync_now" -> syncNow()
             "manage_categories" -> CategoryManagerDialog.show(this, db, prefs.activeProfileId)
             "speed_test" -> SpeedTestDialog.show(this)
             "export_backup" -> exportBackup.launch("openstream-backup.json")
-            "import_backup" -> importBackup.launch(arrayOf("application/json", "*/*"))
+            "import_backup" -> requirePinIfProtected { importBackup.launch(arrayOf("application/json", "*/*")) }
             "bg_interval" -> chooseNumber(
                 getString(R.string.settings_background_interval),
                 listOf(1, 3, 6, 12, 24, 48),
@@ -488,16 +499,35 @@ class SettingsActivity : AppCompatActivity() {
     // Parental
     // -----------------------------------------------------------------------
 
+    private fun requirePinIfProtected(onVerified: () -> Unit) {
+        if (!prefs.parentalEnabled || prefs.pin.isBlank()) {
+            onVerified()
+        } else {
+            requirePin(onCancel = null, onVerified = onVerified)
+        }
+    }
+
+    private fun requirePin(onCancel: (() -> Unit)?, onVerified: () -> Unit) {
+        Dialogs.input(
+            this,
+            getString(R.string.settings_parental_enter_pin),
+            numeric = true,
+            password = true,
+            onCancel = onCancel
+        ) { current ->
+            if (current != prefs.pin) {
+                ToastHelper.show(this, getString(R.string.settings_parental_wrong_pin))
+                onCancel?.invoke()
+                return@input
+            }
+            onVerified()
+        }
+    }
+
     private fun setPinFlow(onDone: () -> Unit) {
         val existing = prefs.pin
         if (existing.isNotBlank()) {
-            Dialogs.input(this, getString(R.string.settings_parental_enter_pin), numeric = true, password = true) { current ->
-                if (current != existing) {
-                    ToastHelper.show(this, getString(R.string.settings_parental_wrong_pin))
-                    return@input
-                }
-                askNewPin(onDone)
-            }
+            requirePin(onCancel = null) { askNewPin(onDone) }
         } else {
             askNewPin(onDone)
         }
@@ -515,6 +545,7 @@ class SettingsActivity : AppCompatActivity() {
                 } else {
                     prefs.pin = pin
                     prefs.parentalEnabled = true
+                    prefs.showRestrictedCategories = false
                     ToastHelper.show(this, getString(R.string.settings_parental_pin_set))
                     onDone()
                 }

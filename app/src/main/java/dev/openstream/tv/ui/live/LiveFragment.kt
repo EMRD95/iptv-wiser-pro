@@ -32,6 +32,7 @@ import dev.openstream.tv.ui.adapters.LiveRow
 import dev.openstream.tv.ui.adapters.NowNext
 import dev.openstream.tv.ui.common.ToastHelper
 import dev.openstream.tv.util.Format
+import dev.openstream.tv.util.ParentalFilter
 import dev.openstream.tv.util.isCategoryRestricted
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -78,6 +79,7 @@ class LiveFragment : Fragment() {
     private var previewStreamId: String = ""
     private var focusedStreamId: String = ""
     private var previewPanelEnabled = false
+    private var lastParentalSig: String = ""
 
     private val backCallback = object : OnBackPressedCallback(false) {
         override fun handleOnBackPressed() {
@@ -93,6 +95,7 @@ class LiveFragment : Fragment() {
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
         profileId = prefs.activeProfileId
+        lastParentalSig = ParentalFilter.signature(prefs)
         showEpg = prefs.showEpgInList
         previewPanelEnabled = isWideOrLandscape()
         isGridMode = previewPanelEnabled
@@ -343,7 +346,9 @@ class LiveFragment : Fragment() {
         }
         viewLifecycleOwner.lifecycleScope.launch {
             db.favoriteDao().observeKind(profileId, "live").collect { list ->
-                favorites = list.map { it.streamId }.toSet()
+                favorites = withContext(Dispatchers.IO) {
+                    ParentalFilter.filterFavorites(db, profileId, prefs, list).map { it.streamId }.toSet()
+                }
                 bindCategories()
                 if (selectedCategory == CATEGORY_FAV) loadChannels(reset = true) else refreshEpgMeta()
                 updateFavButtonState()
@@ -361,7 +366,8 @@ class LiveFragment : Fragment() {
         viewLifecycleOwner.lifecycleScope.launch {
             db.recentLiveDao().observe(profileId, 40).collect { recents ->
                 val resolved = withContext(Dispatchers.IO) {
-                    recents.mapNotNull { r -> db.liveDao().byStreamId(profileId, r.streamId) }
+                    val filtered = ParentalFilter.filterRecentLive(db, profileId, prefs, recents)
+                    filtered.mapNotNull { r -> db.liveDao().byStreamId(profileId, r.streamId) }
                 }
                 recentChannels = resolved
                 bindCategories()
@@ -394,18 +400,22 @@ class LiveFragment : Fragment() {
         }
     }
 
+    private fun blockedLiveArg(): List<String>? =
+        if (ParentalFilter.isActive(prefs)) ParentalFilter.sqlBlockedArg(prefs, "live") else null
+
     private suspend fun refreshCounts() {
+        val blocked = blockedLiveArg()
         val raw = withContext(Dispatchers.IO) {
-            LiveEpgFilter.categoryCounts(db, profileId, prefs.hideLiveWithoutEpg)
+            LiveEpgFilter.categoryCounts(db, profileId, prefs.hideLiveWithoutEpg, blocked)
         }
         categoryCounts = raw.associate { it.categoryId to it.cnt }
         totalLiveCount = categoryCounts.values.sum()
     }
 
     private fun visibleCategories(): List<LiveCategoryEntity> {
-        val restrictedVisible = !prefs.parentalEnabled || prefs.showRestrictedCategories
+        val parentalOn = ParentalFilter.isActive(prefs)
         return categories.filter {
-            !it.hidden && (restrictedVisible || !prefs.isCategoryRestricted("live", it.categoryId, it.restricted))
+            !it.hidden && (!parentalOn || !prefs.isCategoryRestricted("live", it.categoryId, it.restricted))
         }
     }
 
@@ -466,9 +476,10 @@ class LiveFragment : Fragment() {
         loadingPage = true
         loadChannelsJob = viewLifecycleOwner.lifecycleScope.launch {
             val epgOnly = prefs.hideLiveWithoutEpg
+            val blocked = blockedLiveArg()
             val (streams, isGrouped) = withContext(Dispatchers.IO) {
                 if (query.isNotBlank()) {
-                    val found = LiveEpgFilter.search(db, profileId, query, epgOnly)
+                    val found = LiveEpgFilter.search(db, profileId, query, epgOnly, blocked)
                     if (cat == CATEGORY_ALL) {
                         found to false
                     } else {
@@ -479,8 +490,8 @@ class LiveFragment : Fragment() {
                     when (cat) {
                         CATEGORY_RECENT -> recentChannels to false
                         CATEGORY_FAV -> favorites.mapNotNull { id -> db.liveDao().byStreamId(profileId, id) } to false
-                        CATEGORY_ALL -> LiveEpgFilter.streamsPage(db, profileId, CATEGORY_ALL, PAGE_SIZE, offset, epgOnly) to false
-                        else -> LiveEpgFilter.streamsPage(db, profileId, cat, PAGE_SIZE, offset, epgOnly) to false
+                        CATEGORY_ALL -> LiveEpgFilter.streamsPage(db, profileId, CATEGORY_ALL, PAGE_SIZE, offset, epgOnly, blocked) to false
+                        else -> LiveEpgFilter.streamsPage(db, profileId, cat, PAGE_SIZE, offset, epgOnly, blocked) to false
                     }
                 }
             }
@@ -644,6 +655,7 @@ class LiveFragment : Fragment() {
         val startPortrait = !previewPanelEnabled
         viewLifecycleOwner.lifecycleScope.launch {
             val epgOnly = prefs.hideLiveWithoutEpg
+            val blocked = blockedLiveArg()
             val stream = withContext(Dispatchers.IO) {
                 when {
                     !useAll && cat == CATEGORY_FAV && favorites.isNotEmpty() -> {
@@ -652,9 +664,9 @@ class LiveFragment : Fragment() {
                     }
                     !useAll && cat == CATEGORY_RECENT && recentChannels.isNotEmpty() -> recentChannels.random()
                     !useAll && !cat.isNullOrBlank() ->
-                        LiveEpgFilter.randomStreamInCategory(db, profileId, cat, epgOnly)
-                            ?: LiveEpgFilter.randomStream(db, profileId, epgOnly)
-                    else -> LiveEpgFilter.randomStream(db, profileId, epgOnly)
+                        LiveEpgFilter.randomStreamInCategory(db, profileId, cat, epgOnly, blocked)
+                            ?: LiveEpgFilter.randomStream(db, profileId, epgOnly, blocked)
+                    else -> LiveEpgFilter.randomStream(db, profileId, epgOnly, blocked)
                 }
             }
             if (stream != null) {
@@ -706,6 +718,30 @@ class LiveFragment : Fragment() {
         }
         previewPlayer = null
         _b?.previewPlayer?.player = null
+    }
+
+    override fun onResume() {
+        super.onResume()
+        val sig = ParentalFilter.signature(prefs)
+        if (sig != lastParentalSig) {
+            lastParentalSig = sig
+            selectedCategory = null
+            viewLifecycleOwner.lifecycleScope.launch {
+                val rawFavs = withContext(Dispatchers.IO) { db.favoriteDao().list(profileId, "live") }
+                favorites = withContext(Dispatchers.IO) {
+                    ParentalFilter.filterFavorites(db, profileId, prefs, rawFavs).map { it.streamId }.toSet()
+                }
+                val rawRecents = withContext(Dispatchers.IO) { db.recentLiveDao().list(profileId, 40) }
+                recentChannels = withContext(Dispatchers.IO) {
+                    ParentalFilter.filterRecentLive(db, profileId, prefs, rawRecents)
+                        .mapNotNull { r -> db.liveDao().byStreamId(profileId, r.streamId) }
+                }
+                refreshCounts()
+                ensureDefaultCategory()
+                bindCategories()
+                loadChannels(reset = true, scrollToTop = true)
+            }
+        }
     }
 
     override fun onPause() {

@@ -25,8 +25,10 @@ import dev.openstream.tv.ui.adapters.EpisodeAdapter
 import dev.openstream.tv.ui.adapters.EpisodeItem
 import dev.openstream.tv.ui.adapters.PosterAdapter
 import dev.openstream.tv.ui.adapters.PosterItem
+import dev.openstream.tv.ui.common.Dialogs
 import dev.openstream.tv.ui.common.ToastHelper
 import dev.openstream.tv.util.Format
+import dev.openstream.tv.util.ParentalFilter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -98,7 +100,34 @@ class DetailsActivity : AppCompatActivity() {
         relatedAdapter = PosterAdapter(onClick = { item -> Nav.details(this, kind, item.id) })
         b.related.adapter = relatedAdapter
 
-        lifecycleScope.launch { load() }
+        lifecycleScope.launch {
+            val blocked = withContext(Dispatchers.IO) {
+                ParentalFilter.isStreamIdBlocked(db, profileId, prefs, kind, id)
+            }
+            if (blocked) {
+                if (prefs.pin.isBlank()) {
+                    ToastHelper.show(this@DetailsActivity, getString(R.string.details_not_found))
+                    finish()
+                    return@launch
+                }
+                Dialogs.input(
+                    this@DetailsActivity,
+                    getString(R.string.settings_parental_enter_pin),
+                    numeric = true,
+                    password = true,
+                    onCancel = { finish() }
+                ) { pin ->
+                    if (pin == prefs.pin) {
+                        lifecycleScope.launch { load() }
+                    } else {
+                        ToastHelper.show(this@DetailsActivity, getString(R.string.settings_parental_wrong_pin))
+                        finish()
+                    }
+                }
+            } else {
+                load()
+            }
+        }
         b.playBtn.post {
             if (!isFinishing && b.playBtn.visibility == View.VISIBLE) {
                 b.playBtn.requestFocus()
