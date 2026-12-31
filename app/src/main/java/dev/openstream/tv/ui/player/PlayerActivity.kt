@@ -392,17 +392,18 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
                     if (epgChannelId.isBlank()) epgChannelId = stream.epgChannelId
                     if (directUrl.isBlank()) directUrl = stream.url
                     val epgOnly = prefs.hideLiveWithoutEpg
-                    liveChannels = dev.openstream.tv.ui.live.LiveEpgFilter.streams(db, profileId, stream.categoryId, epgOnly)
+                    val blocked = blockedLiveArg()
+                    liveChannels = dev.openstream.tv.ui.live.LiveEpgFilter.streams(db, profileId, stream.categoryId, epgOnly, blocked)
                         .filter { it.categoryId == stream.categoryId }
-                    if (liveChannels.none { it.streamId == stream.streamId }) {
+                    if (liveChannels.none { it.streamId == stream.streamId } && !dev.openstream.tv.util.ParentalFilter.isLiveBlocked(db, profileId, prefs, stream)) {
                         liveChannels = listOf(stream) + liveChannels
                     }
-                    allLiveCount = dev.openstream.tv.ui.live.LiveEpgFilter.count(db, profileId, epgOnly)
+                    allLiveCount = dev.openstream.tv.ui.live.LiveEpgFilter.count(db, profileId, epgOnly, blocked)
                     if (liveChannels.size <= 1 && allLiveCount > 1) {
                         randomScopeAll = true
                     }
                     if (randomScopeAll && allLiveCount > 0) {
-                        lastAllOffset = dev.openstream.tv.ui.live.LiveEpgFilter.streamOffset(db, profileId, stream, epgOnly)
+                        lastAllOffset = dev.openstream.tv.ui.live.LiveEpgFilter.streamOffset(db, profileId, stream, epgOnly, blocked)
                             .coerceIn(0, allLiveCount - 1)
                     }
                     currentChannelIndex = liveChannels.indexOfFirst { it.streamId == streamId }.coerceAtLeast(0)
@@ -432,7 +433,11 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
                 b.title.text = titleText
                 b.subtitle.text = subtitleText
                 val saved = if (resumeMs > 0) resumeMs else db.continueDao().find(profileId, "movie", streamId)?.takeIf { !it.completed }?.positionMs ?: 0L
-                askResumeOrPlay(saved)
+                if (needsParentalCheck()) {
+                    askPinThenPlay { askResumeOrPlay(saved) }
+                } else {
+                    askResumeOrPlay(saved)
+                }
             }
             KIND_EPISODE -> {
                 val ep = db.episodeDao().byEpisodeId(profileId, streamId)
@@ -447,28 +452,54 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
                 seriesNameText = series?.name?.ifBlank { subtitleText } ?: subtitleText
                 updateEpisodeHeader()
                 val saved = if (resumeMs > 0) resumeMs else db.continueDao().find(profileId, "episode", streamId)?.takeIf { !it.completed }?.positionMs ?: 0L
-                askResumeOrPlay(saved)
+                if (needsParentalCheck()) {
+                    askPinThenPlay { askResumeOrPlay(saved) }
+                } else {
+                    askResumeOrPlay(saved)
+                }
             }
         }
         updateFavoriteIcon()
         if (isLive) loadNowNext()
     }
 
+    private fun blockedLiveArg(): List<String>? =
+        if (dev.openstream.tv.util.ParentalFilter.isActive(prefs)) {
+            dev.openstream.tv.util.ParentalFilter.sqlBlockedArg(prefs, "live")
+        } else null
+
     private suspend fun needsParentalCheck(): Boolean {
-        if (!prefs.parentalEnabled || prefs.pin.isBlank()) return false
+        if (!prefs.parentalEnabled) return false
         return try {
-            val restricted = db.liveDao().categories(profileId).firstOrNull { it.categoryId == categoryId }?.restricted == true
-            val adultStream = db.liveDao().byStreamId(profileId, streamId)?.isAdult == true
-            restricted || adultStream
-        } catch (e: Exception) {
+            dev.openstream.tv.util.ParentalFilter.isStreamIdBlocked(
+                db = db,
+                profileId = profileId,
+                prefs = prefs,
+                kind = kind,
+                streamId = streamId,
+                fallbackCategoryId = categoryId,
+                seriesId = seriesId
+            )
+        } catch (_: Exception) {
             false
         }
     }
 
-    private fun askPinThenPlay() {
-        Dialogs.input(this, getString(R.string.settings_parental_enter_pin), numeric = true, password = true) { pin ->
+    private fun askPinThenPlay(onVerified: () -> Unit = { startPlayback(resumeOverride = 0L) }) {
+        if (prefs.pin.isBlank()) {
+            ToastHelper.show(this, getString(R.string.error_no_content))
+            finish()
+            return
+        }
+        Dialogs.input(
+            this,
+            getString(R.string.settings_parental_enter_pin),
+            numeric = true,
+            password = true,
+            onCancel = { finish() }
+        ) { pin ->
             if (pin == prefs.pin) {
-                startPlayback(resumeOverride = 0L)
+                onVerified()
             } else {
                 ToastHelper.show(this, getString(R.string.settings_parental_wrong_pin))
                 finish()
@@ -1271,10 +1302,11 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
                         Triple(snapFwd, snapPrev, allLiveCount)
                     } else if (snapScopeAll) {
                         val epgOnly = prefs.hideLiveWithoutEpg
-                        val count = if (allLiveCount > 0) allLiveCount else dev.openstream.tv.ui.live.LiveEpgFilter.count(db, profileId, epgOnly)
+                        val blocked = blockedLiveArg()
+                        val count = if (allLiveCount > 0) allLiveCount else dev.openstream.tv.ui.live.LiveEpgFilter.count(db, profileId, epgOnly, blocked)
                         if (count <= 1) return@withContext Triple(null, snapPrev, count)
                         val nextOff = allShuffleQueue.peekNext(count, lastAllOffset)
-                        val n = dev.openstream.tv.ui.live.LiveEpgFilter.streamAtOffset(db, profileId, nextOff, epgOnly)?.let { it to nextOff }
+                        val n = dev.openstream.tv.ui.live.LiveEpgFilter.streamAtOffset(db, profileId, nextOff, epgOnly, blocked)?.let { it to nextOff }
                         Triple(n, snapPrev, count)
                     } else {
                         val list = liveChannels
@@ -1284,13 +1316,14 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
                     }
                 } else if (snapScopeAll) {
                     val epgOnly = prefs.hideLiveWithoutEpg
-                    val count = if (allLiveCount > 0) allLiveCount else dev.openstream.tv.ui.live.LiveEpgFilter.count(db, profileId, epgOnly)
+                    val blocked = blockedLiveArg()
+                    val count = if (allLiveCount > 0) allLiveCount else dev.openstream.tv.ui.live.LiveEpgFilter.count(db, profileId, epgOnly, blocked)
                     if (count <= 1) return@withContext Triple(null, null, count)
                     val cur = lastAllOffset.coerceIn(0, count - 1)
                     val nextOff = nextChannelIndex(cur, 1, count)
                     val prevOff = nextChannelIndex(cur, -1, count)
-                    val n = dev.openstream.tv.ui.live.LiveEpgFilter.streamAtOffset(db, profileId, nextOff, epgOnly)?.let { it to nextOff }
-                    val p = dev.openstream.tv.ui.live.LiveEpgFilter.streamAtOffset(db, profileId, prevOff, epgOnly)?.let { it to prevOff }
+                    val n = dev.openstream.tv.ui.live.LiveEpgFilter.streamAtOffset(db, profileId, nextOff, epgOnly, blocked)?.let { it to nextOff }
+                    val p = dev.openstream.tv.ui.live.LiveEpgFilter.streamAtOffset(db, profileId, prevOff, epgOnly, blocked)?.let { it to prevOff }
                     Triple(n, p, count)
                 } else {
                     val list = liveChannels
@@ -1519,11 +1552,12 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
             zapJob = lifecycleScope.launch {
                 val (picked, total) = withContext(Dispatchers.IO) {
                     val epgOnly = prefs.hideLiveWithoutEpg
-                    val count = if (allLiveCount > 0) allLiveCount else dev.openstream.tv.ui.live.LiveEpgFilter.count(db, profileId, epgOnly)
+                    val blocked = blockedLiveArg()
+                    val count = if (allLiveCount > 0) allLiveCount else dev.openstream.tv.ui.live.LiveEpgFilter.count(db, profileId, epgOnly, blocked)
                     if (count <= 0) return@withContext null to 0
                     val offset = allShuffleQueue.next(count, lastAllOffset)
                     lastAllOffset = offset
-                    dev.openstream.tv.ui.live.LiveEpgFilter.streamAtOffset(db, profileId, offset, epgOnly) to count
+                    dev.openstream.tv.ui.live.LiveEpgFilter.streamAtOffset(db, profileId, offset, epgOnly, blocked) to count
                 }
                 allLiveCount = total
                 if (picked != null && picked.streamId != streamId) {
@@ -1542,11 +1576,12 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
             zapJob = lifecycleScope.launch {
                 val (picked, offset, total) = withContext(Dispatchers.IO) {
                     val epgOnly = prefs.hideLiveWithoutEpg
-                    val count = if (allLiveCount > 0) allLiveCount else dev.openstream.tv.ui.live.LiveEpgFilter.count(db, profileId, epgOnly)
+                    val blocked = blockedLiveArg()
+                    val count = if (allLiveCount > 0) allLiveCount else dev.openstream.tv.ui.live.LiveEpgFilter.count(db, profileId, epgOnly, blocked)
                     if (count <= 1) return@withContext Triple(null, lastAllOffset, count)
                     val cur = lastAllOffset.coerceIn(0, count - 1)
                     val nextOff = nextChannelIndex(cur, direction, count)
-                    val ch = dev.openstream.tv.ui.live.LiveEpgFilter.streamAtOffset(db, profileId, nextOff, epgOnly)
+                    val ch = dev.openstream.tv.ui.live.LiveEpgFilter.streamAtOffset(db, profileId, nextOff, epgOnly, blocked)
                     Triple(ch, nextOff, count)
                 }
                 allLiveCount = total
@@ -1618,7 +1653,7 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
     private fun chooseRandomScope() {
         lifecycleScope.launch {
             val total = withContext(Dispatchers.IO) {
-                dev.openstream.tv.ui.live.LiveEpgFilter.count(db, profileId, prefs.hideLiveWithoutEpg)
+                dev.openstream.tv.ui.live.LiveEpgFilter.count(db, profileId, prefs.hideLiveWithoutEpg, blockedLiveArg())
             }
             allLiveCount = total
             val options = listOf(
@@ -1628,7 +1663,7 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
             val curAllOffset = if (total > 0) {
                 currentLiveEntity()?.let { cur ->
                     withContext(Dispatchers.IO) {
-                        dev.openstream.tv.ui.live.LiveEpgFilter.streamOffset(db, profileId, cur, prefs.hideLiveWithoutEpg)
+                        dev.openstream.tv.ui.live.LiveEpgFilter.streamOffset(db, profileId, cur, prefs.hideLiveWithoutEpg, blockedLiveArg())
                             .coerceIn(0, total - 1)
                     }
                 } ?: -1

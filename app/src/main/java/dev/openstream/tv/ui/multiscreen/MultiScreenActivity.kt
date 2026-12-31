@@ -22,6 +22,8 @@ import dev.openstream.tv.container
 import dev.openstream.tv.data.db.LiveStreamEntity
 import dev.openstream.tv.databinding.ActivityMultiscreenBinding
 import dev.openstream.tv.ui.common.Dialogs
+import dev.openstream.tv.util.ParentalFilter
+import dev.openstream.tv.util.isCategoryRestricted
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -97,7 +99,12 @@ class MultiScreenActivity : AppCompatActivity() {
 
     private fun openPicker(index: Int) {
         lifecycleScope.launch {
-            val cats = withContext(Dispatchers.IO) { db.liveDao().categories(profileId) }
+            val parentalOn = ParentalFilter.isActive(prefs)
+            val cats = withContext(Dispatchers.IO) {
+                db.liveDao().categories(profileId).filter {
+                    !parentalOn || !prefs.isCategoryRestricted("live", it.categoryId, it.restricted)
+                }
+            }
             if (cats.isEmpty()) {
                 Dialogs.info(this@MultiScreenActivity, getString(R.string.multi_title), getString(R.string.error_no_content))
                 return@launch
@@ -106,7 +113,11 @@ class MultiScreenActivity : AppCompatActivity() {
             Dialogs.list(this@MultiScreenActivity, getString(R.string.multi_pick), labels, -1) { catIdx ->
                 lifecycleScope.launch {
                     val cat = cats.getOrNull(catIdx) ?: return@launch
-                    val channels = withContext(Dispatchers.IO) { db.liveDao().streams(profileId, cat.categoryId) }
+                    val blocked = if (parentalOn) ParentalFilter.sqlBlockedArg(prefs, "live") else null
+                    val channels = withContext(Dispatchers.IO) {
+                        if (blocked != null) db.liveDao().streamsFiltered(profileId, cat.categoryId, blocked)
+                        else db.liveDao().streams(profileId, cat.categoryId)
+                    }
                     if (channels.isEmpty()) return@launch
                     Dialogs.list(
                         this@MultiScreenActivity,

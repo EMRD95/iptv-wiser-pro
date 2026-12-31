@@ -27,6 +27,7 @@ import dev.openstream.tv.ui.adapters.PosterAdapter
 import dev.openstream.tv.ui.adapters.PosterItem
 import dev.openstream.tv.ui.common.ToastHelper
 import dev.openstream.tv.util.Format
+import dev.openstream.tv.util.ParentalFilter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -92,7 +93,10 @@ class HomeFragment : Fragment() {
 
     private fun observeFlows() {
         viewLifecycleOwner.lifecycleScope.launch {
-            db.continueDao().observe(profileId, 200).collect { items ->
+            db.continueDao().observe(profileId, 200).collect { raw ->
+                val items = withContext(Dispatchers.IO) {
+                    ParentalFilter.filterContinue(db, profileId, prefs, raw)
+                }
                 continueItems = items
                 val sids = items.asSequence()
                     .filter { it.kind == "episode" && it.seriesId.isNotBlank() }
@@ -106,8 +110,10 @@ class HomeFragment : Fragment() {
             }
         }
         viewLifecycleOwner.lifecycleScope.launch {
-            db.favoriteDao().observe(profileId).collect {
-                favorites = it
+            db.favoriteDao().observe(profileId).collect { raw ->
+                favorites = withContext(Dispatchers.IO) {
+                    ParentalFilter.filterFavorites(db, profileId, prefs, raw)
+                }
                 render()
             }
         }
@@ -144,9 +150,34 @@ class HomeFragment : Fragment() {
 
     private suspend fun loadStatic() {
         withContext(Dispatchers.IO) {
-            recentMovies = db.movieDao().recentAll(profileId, 18)
-            recentSeries = db.seriesDao().recentAll(profileId, 18)
-            recentLive = db.recentLiveDao().list(profileId, 14)
+            if (ParentalFilter.isActive(prefs)) {
+                val blockedMovies = ParentalFilter.sqlBlockedArg(prefs, "movie")
+                val blockedSeries = ParentalFilter.sqlBlockedArg(prefs, "series")
+                recentMovies = db.movieDao().recentAllFiltered(profileId, 18, blockedMovies)
+                recentSeries = db.seriesDao().recentAllFiltered(profileId, 18, blockedSeries)
+                recentLive = ParentalFilter.filterRecentLive(db, profileId, prefs, db.recentLiveDao().list(profileId, 14))
+                val rawContinue = db.continueDao().list(profileId, 200)
+                continueItems = ParentalFilter.filterContinue(db, profileId, prefs, rawContinue)
+                val sids = continueItems.asSequence()
+                    .filter { it.kind == "episode" && it.seriesId.isNotBlank() }
+                    .map { it.seriesId }
+                    .distinct()
+                    .toList()
+                seriesMeta = sids.mapNotNull { sid -> db.seriesDao().bySeriesId(profileId, sid)?.let { sid to it } }.toMap()
+                favorites = ParentalFilter.filterFavorites(db, profileId, prefs, db.favoriteDao().all(profileId))
+            } else {
+                recentMovies = db.movieDao().recentAll(profileId, 18)
+                recentSeries = db.seriesDao().recentAll(profileId, 18)
+                recentLive = db.recentLiveDao().list(profileId, 14)
+                continueItems = db.continueDao().list(profileId, 200)
+                val sids = continueItems.asSequence()
+                    .filter { it.kind == "episode" && it.seriesId.isNotBlank() }
+                    .map { it.seriesId }
+                    .distinct()
+                    .toList()
+                seriesMeta = sids.mapNotNull { sid -> db.seriesDao().bySeriesId(profileId, sid)?.let { sid to it } }.toMap()
+                favorites = db.favoriteDao().all(profileId)
+            }
         }
     }
 

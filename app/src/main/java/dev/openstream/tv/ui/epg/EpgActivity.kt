@@ -21,6 +21,7 @@ import dev.openstream.tv.ui.adapters.ProgramAdapter
 import dev.openstream.tv.ui.adapters.ProgramRow
 import dev.openstream.tv.ui.common.ToastHelper
 import dev.openstream.tv.util.Format
+import dev.openstream.tv.util.ParentalFilter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -127,12 +128,13 @@ class EpgActivity : AppCompatActivity() {
     }
 
     private suspend fun loadChannels() {
+        val blocked = if (ParentalFilter.isActive(prefs)) ParentalFilter.sqlBlockedArg(prefs, "live") else null
         val all = withContext(Dispatchers.IO) {
-            dev.openstream.tv.ui.live.LiveEpgFilter.streams(db, profileId, "", epgOnly = true)
+            dev.openstream.tv.ui.live.LiveEpgFilter.streams(db, profileId, "", epgOnly = true, blockedCats = blocked)
                 .distinctBy { it.epgChannelId }
         }
         channels = all
-        if (selectedChannelId.isBlank()) {
+        if (selectedChannelId.isBlank() || all.none { it.epgChannelId == selectedChannelId }) {
             selectedChannelId = all.firstOrNull()?.epgChannelId ?: ""
             selectedStreamId = all.firstOrNull()?.streamId ?: ""
         }
