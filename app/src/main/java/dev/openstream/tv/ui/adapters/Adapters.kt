@@ -796,7 +796,6 @@ class EpisodeAdapter(
             b.duration.visibility = View.VISIBLE
             b.duration.text = Format.durationHuman(e.durationSecs)
         } else b.duration.visibility = View.GONE
-        b.watchedBadge.visibility = if (item.completed) View.VISIBLE else View.GONE
         if (item.completed || item.progress > 0) {
             b.progress.visibility = View.VISIBLE
             b.progress.progress = if (item.completed) 100 else item.progress.coerceIn(0, 100)

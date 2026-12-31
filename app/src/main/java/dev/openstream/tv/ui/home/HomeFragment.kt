@@ -338,7 +338,7 @@ class HomeFragment : Fragment() {
                 else -> 0
             }
             val sub = if (c.completed) {
-                "S${c.season}E${c.episode} · ${getString(R.string.details_watched)}"
+                "S${c.season}E${c.episode}"
             } else {
                 "S${c.season}E${c.episode} · ${Format.duration(c.positionMs)}"
             }
