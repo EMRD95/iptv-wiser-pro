@@ -50,7 +50,14 @@ data class LiveCategoryEntity(
     val restricted: Boolean = false
 )
 
-@Entity(tableName = "live_streams", indices = [Index("profileId", "categoryId", "streamId"), Index("profileId", "name")])
+@Entity(
+    tableName = "live_streams",
+    indices = [
+        Index("profileId", "categoryId", "streamId"),
+        Index("profileId", "name"),
+        Index("profileId", "streamId")
+    ]
+)
 data class LiveStreamEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val profileId: Long,
@@ -84,7 +91,15 @@ data class MovieCategoryEntity(
     val restricted: Boolean = false
 )
 
-@Entity(tableName = "movie_streams", indices = [Index("profileId", "categoryId", "streamId"), Index("profileId", "name")])
+@Entity(
+    tableName = "movie_streams",
+    indices = [
+        Index("profileId", "categoryId", "streamId"),
+        Index("profileId", "name"),
+        Index("profileId", "streamId"),
+        Index("profileId", "added", "id")
+    ]
+)
 data class MovieStreamEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val profileId: Long,
@@ -112,7 +127,15 @@ data class SeriesCategoryEntity(
     val restricted: Boolean = false
 )
 
-@Entity(tableName = "series_streams", indices = [Index("profileId", "categoryId", "seriesId"), Index("profileId", "name")])
+@Entity(
+    tableName = "series_streams",
+    indices = [
+        Index("profileId", "categoryId", "seriesId"),
+        Index("profileId", "name"),
+        Index("profileId", "seriesId"),
+        Index("profileId", "lastModified", "id")
+    ]
+)
 data class SeriesStreamEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val profileId: Long,
@@ -943,7 +966,7 @@ interface MetaDao {
         EpgEntity::class, ReminderEntity::class, SearchHistoryEntity::class, MetaEntity::class,
         TmdbCacheEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
