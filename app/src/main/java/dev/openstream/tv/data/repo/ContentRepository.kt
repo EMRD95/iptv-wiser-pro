@@ -148,6 +148,216 @@ class ContentRepository(
         }
     }
 
+    data class UpdateProfileResult(val profile: ProfileEntity, val needsSync: Boolean)
+
+    suspend fun updateXtream(
+        profileId: Long,
+        name: String,
+        serverUrl: String,
+        username: String,
+        password: String
+    ): Result<UpdateProfileResult> = withContext(Dispatchers.IO) {
+        try {
+            val existing = db.profileDao().byId(profileId)
+                ?: return@withContext Result.failure(IllegalStateException("no_profile"))
+            if (existing.type != "xtream") {
+                return@withContext Result.failure(IllegalStateException("wrong_profile_type"))
+            }
+            val base = XtreamClient.normalizeBase(serverUrl)
+            val cleanUser = username.trim()
+            val cleanPass = password.trim()
+            if (base.isEmpty() || cleanUser.isBlank() || cleanPass.isBlank()) {
+                return@withContext Result.failure(IllegalArgumentException("missing_fields"))
+            }
+            val configuredUa = prefs.userAgent.trim()
+            val client = XtreamClient(base, cleanUser, cleanPass, configuredUa.ifBlank { XtreamClient.DEFAULT_USER_AGENT })
+            val info = client.login()
+            val savedUa = if (configuredUa.isNotBlank()) configuredUa else info.userAgent
+            val resolvedServer = info.serverUrl.ifBlank { base }
+            val needsSync = resolvedServer != existing.serverUrl ||
+                cleanUser != existing.username ||
+                cleanPass != existing.password
+            val updated = existing.copy(
+                name = name.trim().ifBlank { cleanUser },
+                serverUrl = resolvedServer,
+                username = cleanUser,
+                password = cleanPass,
+                status = info.status,
+                expDate = info.expDate,
+                isTrial = info.isTrial,
+                activeCons = info.activeCons,
+                maxConnections = info.maxConnections,
+                allowedFormats = info.allowedFormats,
+                serverTimezone = info.timezone,
+                userAgent = savedUa
+            )
+            db.profileDao().update(updated)
+            Result.success(UpdateProfileResult(updated, needsSync))
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateStalker(
+        profileId: Long,
+        name: String,
+        portalUrl: String,
+        macAddress: String,
+        serialNumber: String = "",
+        deviceId: String = "",
+        deviceId2: String = "",
+        signature: String = "",
+        stbModel: String = "MAG250",
+        portalLogin: String = "",
+        portalPassword: String = ""
+    ): Result<UpdateProfileResult> = withContext(Dispatchers.IO) {
+        try {
+            val existing = db.profileDao().byId(profileId)
+                ?: return@withContext Result.failure(IllegalStateException("no_profile"))
+            if (existing.type != "stalker") {
+                return@withContext Result.failure(IllegalStateException("wrong_profile_type"))
+            }
+            val cleanUrl = StalkerClient.normalizePortalUrl(portalUrl)
+            val cleanMac = StalkerClient.normalizeMac(macAddress)
+                ?: return@withContext Result.failure(IllegalArgumentException("invalid_mac"))
+            if (cleanUrl.isEmpty()) {
+                return@withContext Result.failure(IllegalArgumentException("missing_fields"))
+            }
+            val modelSpec = StalkerClient.modelSpecFor(stbModel)
+            val cfg = StalkerConfig(
+                serialNumber = serialNumber.trim(),
+                deviceId = deviceId.trim(),
+                deviceId2 = deviceId2.trim(),
+                signature = signature.trim(),
+                stbModel = modelSpec.model,
+                login = portalLogin.trim(),
+                password = portalPassword
+            )
+            val configuredUa = prefs.userAgent.trim()
+            val c = StalkerClient(
+                portalUrl = cleanUrl,
+                macAddress = cleanMac,
+                config = cfg,
+                userAgent = configuredUa.ifBlank { modelSpec.userAgent }
+            )
+            val info = c.login()
+            val savedUa = if (configuredUa.isNotBlank()) configuredUa else info.userAgent
+            val resolvedServer = info.serverUrl.ifBlank { cleanUrl }
+            val oldCfg = StalkerConfig.fromJson(existing.password).copy(timezone = "")
+            val newCfg = cfg.copy(timezone = "")
+            val needsSync = resolvedServer != existing.serverUrl ||
+                cleanMac != existing.username ||
+                newCfg != oldCfg
+            val displayName = name.trim().ifBlank { hostOf(resolvedServer) }
+            val updated = existing.copy(
+                name = displayName,
+                serverUrl = resolvedServer,
+                username = cleanMac,
+                password = info.password,
+                status = info.status,
+                expDate = info.expDate,
+                isTrial = false,
+                allowedFormats = info.allowedFormats,
+                serverTimezone = info.timezone,
+                userAgent = savedUa
+            )
+            db.profileDao().update(updated)
+            clearStalkerClient(profileId)
+            stalkerClients[profileId] = c
+            Result.success(UpdateProfileResult(updated, needsSync))
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateM3uUrl(
+        profileId: Long,
+        name: String,
+        url: String,
+        epgUrl: String = ""
+    ): Result<UpdateProfileResult> = withContext(Dispatchers.IO) {
+        val tmp = File(m3uDir, "tmp_edit_${System.nanoTime()}.m3u")
+        try {
+            val existing = db.profileDao().byId(profileId)
+                ?: return@withContext Result.failure(IllegalStateException("no_profile"))
+            if (existing.type != "m3u") {
+                return@withContext Result.failure(IllegalStateException("wrong_profile_type"))
+            }
+            val cleanUrl = url.trim()
+            val cleanEpg = epgUrl.trim()
+            if (cleanUrl.isEmpty()) {
+                return@withContext Result.failure(IllegalArgumentException("missing_fields"))
+            }
+            val sourceChanged = cleanUrl != existing.m3uUrl.trim()
+            var finalEpg = cleanEpg
+            if (sourceChanged) {
+                downloadToFile(cleanUrl, tmp)
+                var count = 0
+                val parsedEpg = tmp.inputStream().use { M3uParser.parseStream(it) { count++ } }
+                if (count == 0) {
+                    tmp.delete()
+                    return@withContext Result.failure(IllegalStateException("empty_playlist"))
+                }
+                val dest = File(m3uDir, "profile_$profileId.m3u")
+                if (!tmp.renameTo(dest)) {
+                    tmp.copyTo(dest, overwrite = true)
+                    tmp.delete()
+                }
+                if (finalEpg.isBlank()) finalEpg = parsedEpg
+            }
+            val epgChanged = finalEpg != existing.epgUrl
+            val updated = existing.copy(
+                name = name.trim().ifBlank { hostOf(cleanUrl) },
+                m3uUrl = cleanUrl,
+                epgUrl = finalEpg
+            )
+            db.profileDao().update(updated)
+            Result.success(UpdateProfileResult(updated, needsSync = sourceChanged || epgChanged))
+        } catch (e: Exception) {
+            tmp.delete()
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateM3uFile(
+        profileId: Long,
+        name: String,
+        content: String? = null,
+        sourceLabel: String? = null,
+        epgUrl: String = ""
+    ): Result<UpdateProfileResult> = withContext(Dispatchers.IO) {
+        try {
+            val existing = db.profileDao().byId(profileId)
+                ?: return@withContext Result.failure(IllegalStateException("no_profile"))
+            if (existing.type != "m3u") {
+                return@withContext Result.failure(IllegalStateException("wrong_profile_type"))
+            }
+            var finalEpg = epgUrl.trim().ifBlank { existing.epgUrl }
+            var finalSource = existing.m3uUrl
+            var fileReplaced = false
+            if (content != null) {
+                var count = 0
+                val parsedEpg = M3uParser.parseStream(content.byteInputStream(Charsets.UTF_8)) { count++ }
+                if (count == 0) {
+                    return@withContext Result.failure(IllegalStateException("empty_playlist"))
+                }
+                File(m3uDir, "profile_$profileId.m3u").writeText(content)
+                if (!sourceLabel.isNullOrBlank()) finalSource = sourceLabel
+                if (epgUrl.isBlank() && parsedEpg.isNotBlank()) finalEpg = parsedEpg
+                fileReplaced = true
+            }
+            val updated = existing.copy(
+                name = name.trim().ifBlank { existing.name.ifBlank { "M3U playlist" } },
+                m3uUrl = finalSource,
+                epgUrl = finalEpg
+            )
+            db.profileDao().update(updated)
+            Result.success(UpdateProfileResult(updated, needsSync = fileReplaced || finalEpg != existing.epgUrl))
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
     // -----------------------------------------------------------------------
     // Account creation
     // -----------------------------------------------------------------------

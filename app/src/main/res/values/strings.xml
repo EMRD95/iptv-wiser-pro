@@ -90,7 +90,7 @@
     <string name="account_yes">Yes</string>
     <string name="account_no">No</string>
     <string name="account_expiry_label">Expiry date</string>
-    <string name="account_long_hold_hint">Long-press a playlist for delete options</string>
+    <string name="account_long_hold_hint">Long-press a playlist to edit or delete</string>
     <string name="login_server_error">Server responded with an unexpected answer.</string>
     <string name="login_missing_fields">Please fill in the required fields.</string>
     <string name="login_network">Network error: %1$s</string>
@@ -100,6 +100,8 @@
     <string name="profile_delete_confirm">Delete profile "%1$s" and all its cached data?</string>
     <string name="profile_add_new">Add playlist</string>
     <string name="profile_active">Active</string>
+    <string name="profile_updated">Playlist updated</string>
+    <string name="profile_file_keep_current">Current file: %1$s (leave unchanged to keep)</string>
     <string name="account_status">Account status</string>
     <string name="account_status_active">Active</string>
     <string name="account_status_expired">Expired</string>
@@ -129,6 +131,7 @@
     <string name="ok">OK</string>
     <string name="cancel">Cancel</string>
     <string name="save">Save</string>
+    <string name="edit">Edit</string>
     <string name="delete">Delete</string>
     <string name="rename">Rename</string>
     <string name="retry">Retry</string>
