@@ -133,6 +133,35 @@ class LocalSetupAndQrTest {
         assertEquals("http://h/e.xml", p.epgUrl)
     }
 
+    @Test
+    fun localSetupFormAllowsBareIpForStalkerAndXtream() {
+        val received = AtomicReference<TransferPayload>()
+        val latch = CountDownLatch(1)
+        val server = LocalSetupServer(defaultFrench = true) { payload ->
+            received.set(payload)
+            latch.countDown()
+        }
+        val port = server.start()
+        try {
+            val html = open("http://127.0.0.1:$port/?t=${server.token}").inputStream.bufferedReader().readText()
+            assertTrue("Stalker portal_url must not use type=url (blocks bare IPs)",
+                html.contains("id=\"portal_url\" name=\"portal_url\" type=\"text\" inputmode=\"url\""))
+            assertTrue("Xtream server must not use type=url (blocks bare IPs)",
+                html.contains("id=\"server\" name=\"server\" type=\"text\" inputmode=\"url\""))
+
+            val body = "t=${server.token}&mode=stalker&name=Test&portal_url=192.0.2.10&mac=00%3A1A%3A79%3A11%3A22%3A33"
+            val post = open("http://127.0.0.1:$port/submit", method = "POST", body = body)
+            assertEquals(200, post.responseCode)
+            assertTrue(latch.await(3, TimeUnit.SECONDS))
+            val payload = received.get() as? TransferPayload.Stalker
+            assertNotNull(payload)
+            assertEquals("192.0.2.10", payload!!.portalUrl)
+            assertEquals("http://192.0.2.10", dev.openstream.tv.data.api.StalkerClient.normalizePortalUrl(payload.portalUrl))
+        } finally {
+            server.stop()
+        }
+    }
+
     private fun open(url: String, method: String = "GET", body: String? = null): HttpURLConnection {
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = method

@@ -498,7 +498,7 @@ input:focus{outline:none;border-color:#7C6CFF}
   <input id="name" name="name" type="text" autocomplete="off" placeholder="IPTV Salon">
   <div id="g-xtream">
     <label for="server">$lServer</label>
-    <input id="server" name="server" type="url" inputmode="url" autocomplete="off" placeholder="http://server.example:8080" required>
+    <input id="server" name="server" type="text" inputmode="url" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="http://server.example:8080" required>
     <label for="username">$lUser</label>
     <input id="username" name="username" type="text" autocomplete="off" autocapitalize="none" required>
     <label for="password">$lPass</label>
@@ -512,7 +512,7 @@ input:focus{outline:none;border-color:#7C6CFF}
   </div>
   <div id="g-stalker" class="hide">
     <label for="portal_url">$lPortal</label>
-    <input id="portal_url" name="portal_url" type="url" inputmode="url" autocomplete="off" placeholder="http://portal.example:8080/c/">
+    <input id="portal_url" name="portal_url" type="text" inputmode="url" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="http://portal.example:8080/c/">
     <label for="mac">$lMac</label>
     <input id="mac" name="mac" type="text" autocomplete="off" autocapitalize="characters" placeholder="00:1A:79:XX:XX:XX">
     <label for="sn">$lSn</label>
