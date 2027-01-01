@@ -64,13 +64,22 @@ class ProfilesActivity : AppCompatActivity() {
             return
         }
         val lines = ArrayList<String>()
-        lines.add(active.name + " · " + if (active.type == "xtream") "Xtream Codes" else "M3U playlist")
-        if (active.type == "xtream") {
+        val typeLabel = when (active.type) {
+            "xtream" -> "Xtream Codes"
+            "stalker" -> "MAG / Stalker"
+            else -> "M3U playlist"
+        }
+        lines.add(active.name + " · " + typeLabel)
+        if (active.type == "xtream" || active.type == "stalker") {
             lines.add(getString(R.string.account_status) + ": " + active.status.ifBlank { "?" })
             val exp = Format.epochSecondsToMillis(active.expDate)
             lines.add(if (exp > 0) getString(R.string.account_expires, Format.dateOnly(exp)) else getString(R.string.account_never_expires))
-            lines.add(getString(R.string.account_connections, active.activeCons.ifBlank { "0" }, active.maxConnections.ifBlank { "?" }))
-            if (active.isTrial) lines.add(getString(R.string.account_trial))
+            if (active.type == "xtream") {
+                lines.add(getString(R.string.account_connections, active.activeCons.ifBlank { "0" }, active.maxConnections.ifBlank { "?" }))
+                if (active.isTrial) lines.add(getString(R.string.account_trial))
+            } else {
+                lines.add(getString(R.string.field_mac) + ": " + active.username)
+            }
         } else if (active.m3uUrl.isNotBlank()) {
             lines.add(active.m3uUrl)
         }

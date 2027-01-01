@@ -32,6 +32,7 @@ class SearchFragment : Fragment() {
     private val b get() = _b!!
     private val db by lazy { requireContext().container.db }
     private val prefs by lazy { requireContext().container.prefs }
+    private val repo by lazy { requireContext().container.repo }
 
     private var profileId = 0L
     private var kind = "all"
@@ -164,37 +165,63 @@ class SearchFragment : Fragment() {
         }
         viewLifecycleOwner.lifecycleScope.launch {
             val parentalOn = ParentalFilter.isActive(prefs)
-            val rows = withContext(Dispatchers.IO) {
-                val out = ArrayList<ResultRow>()
-                if (k == "all" || k == "live") {
-                    val list = if (parentalOn) db.liveDao().searchFiltered(profileId, q, ParentalFilter.sqlBlockedArg(prefs, "live"))
-                    else db.liveDao().search(profileId, q)
-                    list.forEach {
-                        out.add(ResultRow("live", it.streamId, it.name, getString(R.string.search_live), it.icon))
-                    }
-                }
-                if (k == "all" || k == "movie") {
-                    val list = if (parentalOn) db.movieDao().searchFiltered(profileId, q, ParentalFilter.sqlBlockedArg(prefs, "movie"))
-                    else db.movieDao().search(profileId, q)
-                    list.forEach {
-                        out.add(ResultRow("movie", it.streamId, it.name, getString(R.string.search_movies), it.icon))
-                    }
-                }
-                if (k == "all" || k == "series") {
-                    val list = if (parentalOn) db.seriesDao().searchFiltered(profileId, q, ParentalFilter.sqlBlockedArg(prefs, "series"))
-                    else db.seriesDao().search(profileId, q)
-                    list.forEach {
-                        out.add(ResultRow("series", it.seriesId, it.name, getString(R.string.search_series), it.cover))
-                    }
-                }
-                out
-            }
+            val rows = withContext(Dispatchers.IO) { queryLocalSearch(q, k, parentalOn) }
+            if (_b == null || query != q || kind != k) return@launch
             results = rows
             resultAdapter?.submit(rows)
             b.results.visibility = if (rows.isEmpty()) View.GONE else View.VISIBLE
             b.empty.visibility = if (rows.isEmpty()) View.VISIBLE else View.GONE
             updateHistoryVisibility()
+
+            if (q.length >= 2 && (k == "all" || k == "movie" || k == "series")) {
+                val prof = withContext(Dispatchers.IO) { db.profileDao().byId(profileId) }
+                if (prof != null && prof.type == "stalker") {
+                    var fetched = 0
+                    if (k == "all" || k == "movie") {
+                        fetched += runCatching { repo.searchAndCacheStalker(prof, "movie", q) }.getOrDefault(0)
+                    }
+                    if (k == "all" || k == "series") {
+                        fetched += runCatching { repo.searchAndCacheStalker(prof, "series", q) }.getOrDefault(0)
+                    }
+                    if (_b == null || query != q || kind != k) return@launch
+                    if (fetched > 0) {
+                        val merged = withContext(Dispatchers.IO) { queryLocalSearch(q, k, parentalOn) }
+                        if (_b == null || query != q || kind != k) return@launch
+                        results = merged
+                        resultAdapter?.submit(merged)
+                        b.results.visibility = if (merged.isEmpty()) View.GONE else View.VISIBLE
+                        b.empty.visibility = if (merged.isEmpty()) View.VISIBLE else View.GONE
+                        updateHistoryVisibility()
+                    }
+                }
+            }
         }
+    }
+
+    private suspend fun queryLocalSearch(q: String, k: String, parentalOn: Boolean): List<ResultRow> {
+        val out = ArrayList<ResultRow>()
+        if (k == "all" || k == "live") {
+            val list = if (parentalOn) db.liveDao().searchFiltered(profileId, q, ParentalFilter.sqlBlockedArg(prefs, "live"))
+            else db.liveDao().search(profileId, q)
+            list.forEach {
+                out.add(ResultRow("live", it.streamId, it.name, getString(R.string.search_live), it.icon))
+            }
+        }
+        if (k == "all" || k == "movie") {
+            val list = if (parentalOn) db.movieDao().searchFiltered(profileId, q, ParentalFilter.sqlBlockedArg(prefs, "movie"))
+            else db.movieDao().search(profileId, q)
+            list.forEach {
+                out.add(ResultRow("movie", it.streamId, it.name, getString(R.string.search_movies), it.icon))
+            }
+        }
+        if (k == "all" || k == "series") {
+            val list = if (parentalOn) db.seriesDao().searchFiltered(profileId, q, ParentalFilter.sqlBlockedArg(prefs, "series"))
+            else db.seriesDao().search(profileId, q)
+            list.forEach {
+                out.add(ResultRow("series", it.seriesId, it.name, getString(R.string.search_series), it.cover))
+            }
+        }
+        return out
     }
 
     private fun saveHistory(q: String) {

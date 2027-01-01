@@ -321,7 +321,15 @@ class EpgActivity : AppCompatActivity() {
                 return@launch
             }
             val durationMin = ((p.endUtc - p.startUtc) / 60000L).toInt().coerceAtLeast(1)
-            val url = repo.client(profile).timeshiftUrl(channel.streamId, p.startUtc, durationMin, profile.serverTimezone)
+            val url = try {
+                repo.resolveCatchupUrl(profile, channel, p.startUtc, durationMin)
+            } catch (_: Exception) {
+                null
+            }
+            if (url.isNullOrBlank()) {
+                ToastHelper.show(this@EpgActivity, getString(R.string.catch_up_unavailable))
+                return@launch
+            }
             startActivity(
                 dev.openstream.tv.ui.player.PlayerActivity.intent(
                     ctx = this@EpgActivity,
@@ -333,7 +341,8 @@ class EpgActivity : AppCompatActivity() {
                     icon = channel.icon,
                     categoryId = channel.categoryId,
                     epgChannelId = channel.epgChannelId,
-                    url = url
+                    url = url,
+                    urlIsResolved = true
                 )
             )
         }
