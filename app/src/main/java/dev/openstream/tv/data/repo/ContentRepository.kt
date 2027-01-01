@@ -201,7 +201,10 @@ class ContentRepository(
         serialNumber: String = "",
         deviceId: String = "",
         deviceId2: String = "",
-        signature: String = ""
+        signature: String = "",
+        stbModel: String = "MAG250",
+        portalLogin: String = "",
+        portalPassword: String = ""
     ): Result<ProfileEntity> = withContext(Dispatchers.IO) {
         try {
             val cleanUrl = StalkerClient.normalizePortalUrl(portalUrl)
@@ -210,18 +213,22 @@ class ContentRepository(
             if (cleanUrl.isEmpty()) {
                 return@withContext Result.failure(IllegalArgumentException("missing_fields"))
             }
+            val modelSpec = StalkerClient.modelSpecFor(stbModel)
             val cfg = StalkerConfig(
                 serialNumber = serialNumber.trim(),
                 deviceId = deviceId.trim(),
                 deviceId2 = deviceId2.trim(),
-                signature = signature.trim()
+                signature = signature.trim(),
+                stbModel = modelSpec.model,
+                login = portalLogin.trim(),
+                password = portalPassword
             )
             val configuredUa = prefs.userAgent.trim()
             val c = StalkerClient(
                 portalUrl = cleanUrl,
                 macAddress = cleanMac,
                 config = cfg,
-                userAgent = configuredUa.ifBlank { StalkerClient.DEFAULT_USER_AGENT }
+                userAgent = configuredUa.ifBlank { modelSpec.userAgent }
             )
             val info = c.login()
             val savedUa = if (configuredUa.isNotBlank()) configuredUa else info.userAgent
@@ -598,6 +605,22 @@ class ContentRepository(
      * - `xtream`: built deterministically (or direct override)
      * - `stalker`: always resolves via `create_link` (tokens/URLs are ephemeral)
      */
+    suspend fun resolveStalkerPlayLink(
+        profile: ProfileEntity,
+        kind: String,
+        streamId: String,
+        directUrl: String = ""
+    ): dev.openstream.tv.data.api.StalkerPlayLink? = withContext(Dispatchers.IO) {
+        if (profile.type != "stalker") return@withContext null
+        val rawCmd = when (kind) {
+            "live" -> db.liveDao().byStreamId(profile.id, streamId)?.url.orEmpty().ifBlank { directUrl }
+            "movie" -> db.movieDao().byStreamId(profile.id, streamId)?.url.orEmpty().ifBlank { directUrl }
+            else -> db.episodeDao().byEpisodeId(profile.id, streamId)?.url.orEmpty().ifBlank { directUrl }
+        }
+        if (rawCmd.isBlank()) return@withContext null
+        stalkerClient(profile).createPlayLink(kind, rawCmd, streamId)
+    }
+
     suspend fun resolvePlayUrl(
         profile: ProfileEntity,
         kind: String,

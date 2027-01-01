@@ -36,6 +36,10 @@
     <string name="field_stalker_device_id">Device ID (facultatif)</string>
     <string name="field_stalker_device_id2">Device ID 2 (facultatif)</string>
     <string name="field_stalker_signature">Signature (facultatif)</string>
+    <string name="field_stalker_stb_model">Modèle STB</string>
+    <string name="field_stalker_login">Identifiant portail (facultatif, hybride)</string>
+    <string name="field_stalker_password">Mot de passe portail (facultatif, hybride)</string>
+    <string name="login_stalker_auth_required">Ce portail exige un identifiant et un mot de passe (do_auth).</string>
     <string name="login_invalid_mac">Adresse MAC invalide. Format attendu : 00:1A:79:XX:XX:XX.</string>
     <string name="login_stalker_bad_response">Le serveur n’a pas renvoyé une réponse MAG / Stalker valide.</string>
     <string name="field_name">Nom du profil (facultatif)</string>

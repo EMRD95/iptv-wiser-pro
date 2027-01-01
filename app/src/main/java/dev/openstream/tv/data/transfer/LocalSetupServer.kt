@@ -39,7 +39,10 @@ sealed class TransferPayload {
         val serialNumber: String = "",
         val deviceId: String = "",
         val deviceId2: String = "",
-        val signature: String = ""
+        val signature: String = "",
+        val stbModel: String = "MAG250",
+        val portalLogin: String = "",
+        val portalPassword: String = ""
     ) : TransferPayload()
 }
 
@@ -358,8 +361,11 @@ class LocalSetupServer(
                     val devId = form["device_id"]?.trim().orEmpty().take(128)
                     val devId2 = form["device_id2"]?.trim().orEmpty().take(128)
                     val sig = form["signature"]?.trim().orEmpty().take(256)
+                    val stbModel = form["stb_model"]?.trim().orEmpty().ifBlank { "MAG250" }.take(32)
+                    val portalLogin = form["portal_login"]?.trim().orEmpty().take(128)
+                    val portalPassword = form["portal_password"].orEmpty().take(128)
                     if (portal.isEmpty() || mac.isEmpty()) null
-                    else TransferPayload.Stalker(name, portal, mac, sn, devId, devId2, sig)
+                    else TransferPayload.Stalker(name, portal, mac, sn, devId, devId2, sig, stbModel, portalLogin, portalPassword)
                 }
                 else -> {
                     val server = form["server"]?.trim().orEmpty().take(512)
@@ -472,6 +478,9 @@ input:focus{outline:none;border-color:#7C6CFF}
             val lDev = if (fr) "Device ID (optionnel)" else "Device ID (optional)"
             val lDev2 = if (fr) "Device ID 2 (optionnel)" else "Device ID 2 (optional)"
             val lSig = if (fr) "Signature (optionnel)" else "Signature (optional)"
+            val lStb = if (fr) "Modèle STB" else "STB model"
+            val lPLogin = if (fr) "Identifiant portail (optionnel, hybride)" else "Portal login (optional, hybrid)"
+            val lPPass = if (fr) "Mot de passe portail (optionnel, hybride)" else "Portal password (optional, hybrid)"
             val lSend = if (fr) "Envoyer sur la TV" else "Send to TV"
             val foot = if (fr) "Connexion locale directe sur votre Wi-Fi · rien n'est envoyé sur Internet." else "Direct local Wi-Fi transfer · nothing leaves your network."
             val body = """
@@ -514,6 +523,18 @@ input:focus{outline:none;border-color:#7C6CFF}
     <input id="device_id2" name="device_id2" type="text" autocomplete="off">
     <label for="signature">$lSig</label>
     <input id="signature" name="signature" type="text" autocomplete="off">
+    <label for="stb_model">$lStb</label>
+    <select id="stb_model" name="stb_model" style="width:100%;padding:12px;border-radius:8px;border:1px solid #2A385C;background:#0B1222;color:#fff;font-size:15px">
+      <option value="MAG250" selected>MAG250</option>
+      <option value="MAG254">MAG254</option>
+      <option value="MAG322">MAG322</option>
+      <option value="MAG424">MAG424</option>
+      <option value="MAG524">MAG524</option>
+    </select>
+    <label for="portal_login">$lPLogin</label>
+    <input id="portal_login" name="portal_login" type="text" autocomplete="off">
+    <label for="portal_password">$lPPass</label>
+    <input id="portal_password" name="portal_password" type="password" autocomplete="off">
   </div>
   <button type="submit" class="btn">$lSend</button>
 </form>

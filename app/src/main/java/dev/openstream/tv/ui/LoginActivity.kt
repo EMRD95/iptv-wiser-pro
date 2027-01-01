@@ -56,6 +56,7 @@ class LoginActivity : AppCompatActivity() {
     private var profileAdapter: ProfileAdapter? = null
     private var tabsAdapter: ChipAdapter? = null
     private var profiles: List<ProfileEntity> = emptyList()
+    private var selectedStbModel: String = "MAG250"
     private var sliderJob: Job? = null
     private var localServer: LocalSetupServer? = null
     private var localDialog: AlertDialog? = null
@@ -121,11 +122,25 @@ class LoginActivity : AppCompatActivity() {
                 true
             } else false
         }
-        b.stalkerSignature.setOnEditorActionListener { _, actionId, _ ->
+        b.stalkerPassword.setOnEditorActionListener { _, actionId, _ ->
             if (actionId == EditorInfo.IME_ACTION_DONE) {
                 submit()
                 true
             } else false
+        }
+        b.stalkerStbModelBtn.text = "${getString(R.string.field_stalker_stb_model)}: $selectedStbModel"
+        b.stalkerStbModelBtn.setOnClickListener {
+            val models = StalkerClient.STB_MODEL_NAMES.toTypedArray()
+            val checked = models.indexOf(selectedStbModel).coerceAtLeast(0)
+            MaterialAlertDialogBuilder(this, R.style.Theme_OpenStream_Dialog)
+                .setTitle(R.string.field_stalker_stb_model)
+                .setSingleChoiceItems(models, checked) { dlg, which ->
+                    selectedStbModel = models[which]
+                    b.stalkerStbModelBtn.text = "${getString(R.string.field_stalker_stb_model)}: $selectedStbModel"
+                    dlg.dismiss()
+                }
+                .setNegativeButton(R.string.cancel, null)
+                .show()
         }
 
         profileAdapter = ProfileAdapter(
@@ -335,6 +350,10 @@ class LoginActivity : AppCompatActivity() {
                 b.stalkerDeviceId.setText(payload.deviceId)
                 b.stalkerDeviceId2.setText(payload.deviceId2)
                 b.stalkerSignature.setText(payload.signature)
+                selectedStbModel = StalkerClient.modelSpecFor(payload.stbModel).model
+                b.stalkerStbModelBtn.text = "${getString(R.string.field_stalker_stb_model)}: $selectedStbModel"
+                b.stalkerLogin.setText(payload.portalLogin)
+                b.stalkerPassword.setText(payload.portalPassword)
                 submit()
             }
         }
@@ -446,6 +465,8 @@ class LoginActivity : AppCompatActivity() {
         val deviceId = b.stalkerDeviceId.text.toString().trim()
         val deviceId2 = b.stalkerDeviceId2.text.toString().trim()
         val signature = b.stalkerSignature.text.toString().trim()
+        val portalLogin = b.stalkerLogin.text.toString().trim()
+        val portalPassword = b.stalkerPassword.text.toString()
         if (url.isBlank() || macRaw.isBlank()) {
             showError(getString(R.string.login_missing_fields))
             return
@@ -465,7 +486,10 @@ class LoginActivity : AppCompatActivity() {
                 serialNumber = sn,
                 deviceId = deviceId,
                 deviceId2 = deviceId2,
-                signature = signature
+                signature = signature,
+                stbModel = selectedStbModel,
+                portalLogin = portalLogin,
+                portalPassword = portalPassword
             )
             setBusy(false)
             res.onSuccess { p -> onProfileReady(p, skipAuth = true) }
@@ -528,6 +552,8 @@ class LoginActivity : AppCompatActivity() {
         if (e is StalkerException) {
             return when {
                 e.httpCode == 404 -> getString(R.string.login_error_404)
+                e.httpCode == 401 && e.message?.contains("do_auth", ignoreCase = true) == true ->
+                    getString(R.string.login_stalker_auth_required)
                 e.httpCode == 401 -> getString(R.string.login_invalid_credentials)
                 e.httpCode == 403 && (e.message?.contains("expired", ignoreCase = true) == true ||
                     e.message?.contains("disabled", ignoreCase = true) == true) ->

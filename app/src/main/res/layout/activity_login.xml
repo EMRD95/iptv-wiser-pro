@@ -396,8 +396,45 @@
                     android:layout_height="46dp"
                     android:layout_marginTop="10dp"
                     android:hint="@string/field_stalker_signature"
-                    android:imeOptions="actionDone"
+                    android:imeOptions="actionNext"
                     android:inputType="textNoSuggestions"
+                    android:singleLine="true" />
+
+                <TextView
+                    android:id="@+id/stalkerStbModelBtn"
+                    android:layout_width="match_parent"
+                    android:layout_height="46dp"
+                    android:layout_marginTop="10dp"
+                    android:background="@drawable/selector_login_field"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center_vertical"
+                    android:paddingStart="12dp"
+                    android:paddingEnd="12dp"
+                    android:text="STB: MAG250"
+                    android:textColor="@color/white"
+                    android:textSize="14sp" />
+
+                <EditText
+                    android:id="@+id/stalkerLogin"
+                    style="@style/Widget.OpenStream.Input"
+                    android:layout_width="match_parent"
+                    android:layout_height="46dp"
+                    android:layout_marginTop="10dp"
+                    android:hint="@string/field_stalker_login"
+                    android:imeOptions="actionNext"
+                    android:inputType="textNoSuggestions"
+                    android:singleLine="true" />
+
+                <EditText
+                    android:id="@+id/stalkerPassword"
+                    style="@style/Widget.OpenStream.Input"
+                    android:layout_width="match_parent"
+                    android:layout_height="46dp"
+                    android:layout_marginTop="10dp"
+                    android:hint="@string/field_stalker_password"
+                    android:imeOptions="actionDone"
+                    android:inputType="textPassword"
                     android:singleLine="true" />
             </LinearLayout>
 

@@ -112,7 +112,17 @@ class StalkerPortalTest {
 
     @Test
     fun stalkerConfigRoundTripsWithoutSchemaChanges() {
-        val cfg = StalkerConfig(serialNumber = "SN123", deviceId = "DEV1", deviceId2 = "DEV2", signature = "SIG", timezone = "Europe/Paris", portalType = "vod")
+        val cfg = StalkerConfig(
+            serialNumber = "SN123",
+            deviceId = "DEV1",
+            deviceId2 = "DEV2",
+            signature = "SIG",
+            timezone = "Europe/Paris",
+            portalType = "vod",
+            stbModel = "MAG424",
+            login = "alice",
+            password = "secret"
+        )
         val parsed = StalkerConfig.fromJson(cfg.toJson())
         assertEquals(cfg, parsed)
         assertEquals("", StalkerConfig().toJson())
@@ -605,5 +615,91 @@ class StalkerPortalTest {
             .joinToString("") { "%02x".format(it) }
         assertEquals("0", prehashes[0])
         assertEquals(expectedSha1, prehashes[1])
+    }
+
+    @Test
+    fun hybridDoAuthStbModelAndExternalVodSubtitlesWork() {
+        val authed = java.util.concurrent.atomic.AtomicBoolean(false)
+        var sawMag424Header = false
+        var sawMag424Ua = false
+        var sawDoAuth = false
+
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path ?: ""
+                if (request.getHeader("X-User-Agent")?.contains("MAG424") == true) sawMag424Header = true
+                if (request.getHeader("User-Agent")?.contains("MAG424") == true) sawMag424Ua = true
+                return when {
+                    path.contains("action=handshake") -> MockResponse().setBody("{\"js\":{\"token\":\"HT\",\"random\":\"r\"}}")
+                    path.contains("action=get_profile") -> {
+                        if (!authed.get()) {
+                            MockResponse().setBody("{\"js\":{\"status\":2,\"msg\":\"Authentication request\"}}")
+                        } else {
+                            MockResponse().setBody("{\"js\":{\"status\":0,\"blocked\":0,\"default_timezone\":\"UTC\"}}")
+                        }
+                    }
+                    path.contains("action=do_auth") -> {
+                        sawDoAuth = path.contains("login=alice") && path.contains("password=pw123")
+                        if (sawDoAuth) {
+                            authed.set(true)
+                            MockResponse().setBody("{\"js\":true}")
+                        } else {
+                            MockResponse().setBody("{\"js\":false}")
+                        }
+                    }
+                    path.contains("action=get_main_info") -> MockResponse().setBody("{\"js\":{}}")
+                    path.contains("type=vod") && path.contains("action=create_link") ->
+                        MockResponse().setBody("{\"js\":{\"cmd\":\"http://cdn.example/m.mkv\",\"subtitles\":[{\"url\":\"/subs/fr.srt\",\"lang\":\"fr\",\"name\":\"French\"},\"http://cdn.example/en.vtt\"]}}")
+                    else -> MockResponse().setBody("{\"js\":{}}")
+                }
+            }
+        }
+
+        // Without login/password on a status=2 hybrid portal -> clean 401 do_auth error.
+        val noAuthClient = StalkerClient(baseUrl() + "/portal.php", "00:1A:79:AA:00:01", StalkerConfig(stbModel = "MAG424"), retryDelayMs = 1L)
+        try {
+            noAuthClient.login()
+            fail("Expected 401 when portal requires do_auth")
+        } catch (e: StalkerException) {
+            assertEquals(401, e.httpCode)
+            assertTrue(e.message?.contains("do_auth") == true)
+        }
+
+        // With login/password + MAG424 model -> succeeds and resolves external VOD subtitles!
+        val c = StalkerClient(
+            baseUrl() + "/portal.php",
+            "00:1A:79:AA:00:01",
+            StalkerConfig(stbModel = "MAG424", login = "alice", password = "pw123"),
+            retryDelayMs = 1L
+        )
+        val info = c.login()
+        assertEquals("Active", info.status)
+        assertTrue(sawDoAuth)
+        assertTrue(sawMag424Header)
+        assertTrue(sawMag424Ua)
+        assertTrue(info.userAgent.contains("MAG424"))
+
+        val playLink = c.createPlayLink("movie", "/media/99.mkv", streamId = "99")
+        assertEquals("http://cdn.example/m.mkv", playLink.url)
+        assertEquals(2, playLink.subtitles.size)
+        assertEquals("${baseUrl()}/subs/fr.srt", playLink.subtitles[0].url)
+        assertEquals("fr", playLink.subtitles[0].language)
+        assertEquals("French", playLink.subtitles[0].label)
+        assertEquals("http://cdn.example/en.vtt", playLink.subtitles[1].url)
+
+        // LocalSetupServer parses stb_model, portal_login, portal_password
+        val payload = LocalSetupServer.parsePayload(
+            mapOf(
+                "mode" to "stalker",
+                "portal_url" to "http://p.test/c/",
+                "mac" to "00:1A:79:AA:00:01",
+                "stb_model" to "MAG524",
+                "portal_login" to "alice",
+                "portal_password" to "pw123"
+            )
+        ) as TransferPayload.Stalker
+        assertEquals("MAG524", payload.stbModel)
+        assertEquals("alice", payload.portalLogin)
+        assertEquals("pw123", payload.portalPassword)
     }
 }

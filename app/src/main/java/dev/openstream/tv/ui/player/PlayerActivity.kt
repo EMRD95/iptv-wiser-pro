@@ -565,20 +565,29 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
         updateStatusHud()
         val expectedStreamId = streamId
         playbackJob = lifecycleScope.launch {
-            val url = try {
-                buildUrl()
+            val profile = db.profileDao().byId(profileId)
+            val resolvedLink = try {
+                if (profile?.type == "stalker" && !(urlIsResolved && directUrl.isNotBlank())) {
+                    repo.resolveStalkerPlayLink(profile, kind, streamId, directUrl)
+                } else {
+                    val u = buildUrl()
+                    if (u.isNullOrBlank()) null else dev.openstream.tv.data.api.StalkerPlayLink(u)
+                }
             } catch (e: Exception) {
                 if (streamId != expectedStreamId) return@launch
                 onError(e.message?.takeIf { it.isNotBlank() } ?: "No stream URL")
                 return@launch
             }
             if (streamId != expectedStreamId) return@launch
+            val url = resolvedLink?.url
             if (url.isNullOrBlank()) {
                 onError("No stream URL")
                 return@launch
             }
             resolvedUrl = url
-            val profile = db.profileDao().byId(profileId)
+            val externalSubs = resolvedLink.subtitles.map {
+                ExternalSubtitle(url = it.url, language = it.language, label = it.label)
+            }
             val liveMeta = if (kind == KIND_LIVE) {
                 withContext(Dispatchers.IO) { db.liveDao().byStreamId(profileId, expectedStreamId) }
             } else null
@@ -631,6 +640,7 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
             activeEngine.setSpeed(speed)
             activeEngine.setMuted(muted)
             engineStreamId = ""
+            activeEngine.setExternalSubtitles(externalSubs)
             activeEngine.prepare(url, ua, headers, startAt, isLive, prefs.bufferMs, drmType, drmKey, manifestType)
             playWhenReady = true
             updatePlayIcon()

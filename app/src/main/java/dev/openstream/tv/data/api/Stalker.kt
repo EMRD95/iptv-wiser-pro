@@ -24,11 +24,16 @@ data class StalkerConfig(
     val deviceId2: String = "",
     val signature: String = "",
     val timezone: String = "",
-    val portalType: String = "" // "" | "vod" | "series"
+    val portalType: String = "", // "" | "vod" | "series"
+    val stbModel: String = "MAG250",
+    val login: String = "",
+    val password: String = ""
 ) {
     fun toJson(): String {
         if (serialNumber.isBlank() && deviceId.isBlank() && deviceId2.isBlank() &&
-            signature.isBlank() && timezone.isBlank() && portalType.isBlank()
+            signature.isBlank() && timezone.isBlank() && portalType.isBlank() &&
+            (stbModel.isBlank() || stbModel == "MAG250") &&
+            login.isBlank() && password.isBlank()
         ) return ""
         return JSONObject().apply {
             if (serialNumber.isNotBlank()) put("sn", serialNumber.trim())
@@ -37,6 +42,9 @@ data class StalkerConfig(
             if (signature.isNotBlank()) put("signature", signature.trim())
             if (timezone.isNotBlank()) put("timezone", timezone.trim())
             if (portalType.isNotBlank()) put("portal_type", portalType.trim())
+            if (stbModel.isNotBlank() && stbModel != "MAG250") put("stb_model", stbModel.trim())
+            if (login.isNotBlank()) put("login", login.trim())
+            if (password.isNotBlank()) put("password", password)
         }.toString()
     }
 
@@ -52,7 +60,10 @@ data class StalkerConfig(
                     deviceId2 = obj.optString("device_id2", "").trim(),
                     signature = obj.optString("signature", "").trim(),
                     timezone = obj.optString("timezone", "").trim(),
-                    portalType = obj.optString("portal_type", "").trim()
+                    portalType = obj.optString("portal_type", "").trim(),
+                    stbModel = obj.optString("stb_model", "MAG250").trim().ifBlank { "MAG250" },
+                    login = obj.optString("login", "").trim(),
+                    password = obj.optString("password", "")
                 )
             } catch (_: Exception) {
                 StalkerConfig()
@@ -60,6 +71,25 @@ data class StalkerConfig(
         }
     }
 }
+
+data class StbModelSpec(
+    val model: String,
+    val userAgent: String,
+    val imageVersion: String,
+    val hwVersion: String,
+    val verDescription: String
+)
+
+data class StalkerSubtitle(
+    val url: String,
+    val language: String = "",
+    val label: String = ""
+)
+
+data class StalkerPlayLink(
+    val url: String,
+    val subtitles: List<StalkerSubtitle> = emptyList()
+)
 
 data class StalkerCategory(
     val id: String,
@@ -153,8 +183,13 @@ class StalkerClient(
     @Volatile private var resolvedEndpoint: String = normalizePortalUrl(portalUrl)
     val endpointUrl: String get() = resolvedEndpoint
 
-    private val customUa: Boolean = userAgent.isNotBlank() && userAgent.trim() != DEFAULT_USER_AGENT
-    @Volatile private var activeUa: String = userAgent.trim().ifBlank { DEFAULT_USER_AGENT }
+    private val modelSpec: StbModelSpec = modelSpecFor(config.stbModel)
+    private val customUa: Boolean = userAgent.isNotBlank() && userAgent.trim() != DEFAULT_USER_AGENT && userAgent.trim() != modelSpec.userAgent
+    @Volatile private var activeUa: String = when {
+        customUa -> userAgent.trim()
+        userAgent.isBlank() || userAgent.trim() == DEFAULT_USER_AGENT -> modelSpec.userAgent
+        else -> userAgent.trim()
+    }
 
     private val tokenLock = Any()
     @Volatile private var token: String = ""
@@ -216,7 +251,20 @@ class StalkerClient(
             throw lastError ?: StalkerException("Invalid Stalker portal response")
         }
 
-        val profileObj = runCatching { fetchProfileObject() }.getOrNull()
+        var profileObj = runCatching { fetchProfileObject() }.getOrNull()
+
+        // Hybrid Stalker portals (status=2 / "Authentication request") require `do_auth` with login + password.
+        if (profileObj != null && profileObj.str("status") == "2") {
+            if (config.login.isBlank()) {
+                throw StalkerException("Portal requires login and password (do_auth)", 401)
+            }
+            performDoAuth()
+            profileObj = runCatching { fetchProfileObject() }.getOrNull()
+            if (profileObj != null && profileObj.str("status") == "2") {
+                throw StalkerException("Invalid login or password", 401)
+            }
+        }
+
         val accountObj = runCatching {
             val env = api("account_info", "get_main_info")
             env.optJSONObject("js")
@@ -268,31 +316,59 @@ class StalkerClient(
         )
     }
 
+    private fun derivedSn(): String = config.serialNumber.ifBlank { md5Hex(mac).take(13).uppercase(Locale.ROOT) }
+    private fun derivedDeviceId(): String = config.deviceId.ifBlank { sha256Hex(mac).uppercase(Locale.ROOT) }
+    private fun derivedDeviceId2(): String = config.deviceId2.ifBlank { sha256Hex(mac + derivedSn()).uppercase(Locale.ROOT) }
+
+    private fun performDoAuth() {
+        val env = api(
+            "stb",
+            "do_auth",
+            mapOf(
+                "login" to config.login,
+                "password" to config.password,
+                "device_id" to derivedDeviceId(),
+                "device_id2" to derivedDeviceId2()
+            )
+        )
+        val jsAny = env.opt("js")
+        val ok = when (jsAny) {
+            is Boolean -> jsAny
+            is Number -> jsAny.toInt() != 0
+            is String -> jsAny == "1" || jsAny.equals("true", ignoreCase = true)
+            is JSONObject -> jsAny.str("status") != "1" && !isTruthy(jsAny.opt("blocked"))
+            else -> false
+        }
+        if (!ok) {
+            throw StalkerException("Invalid login or password", 401)
+        }
+    }
+
     private fun fetchProfileObject(): JSONObject? {
-        val sn = config.serialNumber.ifBlank { md5Hex(mac).take(13).uppercase(Locale.ROOT) }
-        val devId = config.deviceId.ifBlank { sha256Hex(mac).uppercase(Locale.ROOT) }
-        val devId2 = config.deviceId2.ifBlank { sha256Hex(mac + sn).uppercase(Locale.ROOT) }
+        val sn = derivedSn()
+        val devId = derivedDeviceId()
+        val devId2 = derivedDeviceId2()
         val hw2 = sha1Hex(mac)
         val sig = config.signature.ifBlank { sha256Hex(handshakeRandom + sn + mac).uppercase(Locale.ROOT) }
         val params = LinkedHashMap<String, String>()
         params["hd"] = "1"
-        params["ver"] = "ImageDescription: 0.2.18-r23-250; ImageDate: Thu Jan 1 00:00:00 UTC 2026; PORTAL version: 5.6.0; API Version: JS API version: 331; STB API version: 146; Player Engine version: 0x58c"
+        params["ver"] = modelSpec.verDescription
         params["num_banks"] = "2"
         params["sn"] = sn
-        params["stb_type"] = "MAG250"
+        params["stb_type"] = modelSpec.model
         params["client_type"] = "STB"
-        params["image_version"] = "218"
+        params["image_version"] = modelSpec.imageVersion
         params["video_out"] = "hdmi"
         params["device_id"] = devId
         params["device_id2"] = devId2
         params["signature"] = sig
         params["auth_second_step"] = "1"
-        params["hw_version"] = "1.7-BD-00"
+        params["hw_version"] = modelSpec.hwVersion
         params["not_valid_token"] = "0"
         params["metrics"] = JSONObject().apply {
             put("mac", mac)
             put("sn", sn)
-            put("model", "MAG250")
+            put("model", modelSpec.model)
             put("type", "STB")
             put("uid", "")
             if (handshakeRandom.isNotBlank()) put("random", handshakeRandom)
@@ -393,7 +469,7 @@ class StalkerClient(
         val rb = Request.Builder()
             .url(url)
             .header("User-Agent", ua)
-            .header("X-User-Agent", "Model: MAG250; Link: Ethernet")
+            .header("X-User-Agent", "Model: ${modelSpec.model}; Link: Ethernet")
             .header("Accept", "*/*")
             .header("Cookie", cookie)
             .header("Referer", refererFor(endpoint))
@@ -979,7 +1055,10 @@ class StalkerClient(
     // Playback URL resolution (`create_link`)
     // -----------------------------------------------------------------------
 
-    fun createLink(kind: String, rawCmd: String, streamId: String = ""): String {
+    fun createLink(kind: String, rawCmd: String, streamId: String = ""): String =
+        createPlayLink(kind, rawCmd, streamId).url
+
+    fun createPlayLink(kind: String, rawCmd: String, streamId: String = ""): StalkerPlayLink {
         val desc = decodeEpisodeCmd(rawCmd)
         val portalType: String
         val cmdToSend: String
@@ -1026,7 +1105,10 @@ class StalkerClient(
                     .ifBlank { env.opt("js")?.let { if (it is String) it else "" }.orEmpty() }
                 if (outCmd.isNotBlank() && errStr.isBlank()) {
                     val cleaned = cleanCmd(outCmd)
-                    if (cleaned.isNotBlank()) return resolveMediaUrl(resolvedEndpoint, cleaned)
+                    if (cleaned.isNotBlank()) {
+                        val subs = parseSubtitles(js?.optJSONArray("subtitles"))
+                        return StalkerPlayLink(resolveMediaUrl(resolvedEndpoint, cleaned), subs)
+                    }
                 }
                 if (errStr.isNotBlank()) lastError = StalkerException("Portal error: $errStr")
             } catch (e: Exception) {
@@ -1035,8 +1117,30 @@ class StalkerClient(
         }
 
         val cleanedFallback = cleanCmd(cmdToSend)
-        if (isDirectlyPlayableUrl(cleanedFallback)) return cleanedFallback
+        if (isDirectlyPlayableUrl(cleanedFallback)) return StalkerPlayLink(cleanedFallback)
         throw lastError ?: StalkerException("Empty stream URL from portal")
+    }
+
+    private fun parseSubtitles(arr: JSONArray?): List<StalkerSubtitle> {
+        if (arr == null || arr.length() == 0) return emptyList()
+        val out = ArrayList<StalkerSubtitle>(arr.length())
+        for (i in 0 until arr.length()) {
+            val item = arr.opt(i) ?: continue
+            when (item) {
+                is JSONObject -> {
+                    val rawUrl = item.str("url").ifBlank { item.str("file") }.ifBlank { item.str("src") }
+                    if (rawUrl.isBlank()) continue
+                    val resolved = resolveMediaUrl(resolvedEndpoint, rawUrl)
+                    val lang = item.str("lang").ifBlank { item.str("language") }
+                    val label = item.str("name").ifBlank { item.str("label") }.ifBlank { lang }
+                    out.add(StalkerSubtitle(resolved, lang, label))
+                }
+                is String -> {
+                    if (item.isNotBlank()) out.add(StalkerSubtitle(resolveMediaUrl(resolvedEndpoint, item)))
+                }
+            }
+        }
+        return out
     }
 
     fun timeshiftUrl(channelId: String, startUtcMs: Long, durationMinutes: Int): String {
@@ -1265,6 +1369,49 @@ class StalkerClient(
     companion object {
         const val DEFAULT_USER_AGENT =
             "Mozilla/5.0 (QtEmbedded; U; Linux; C) AppleWebKit/533.3 (KHTML, like Gecko) MAG200 stbapp ver: 2 rev: 250 Safari/533.3"
+
+        val STB_MODELS: List<StbModelSpec> = listOf(
+            StbModelSpec(
+                model = "MAG250",
+                userAgent = DEFAULT_USER_AGENT,
+                imageVersion = "218",
+                hwVersion = "1.7-BD-00",
+                verDescription = "ImageDescription: 0.2.18-r23-250; ImageDate: Thu Jan 1 00:00:00 UTC 2026; PORTAL version: 5.6.0; API Version: JS API version: 331; STB API version: 146; Player Engine version: 0x58c"
+            ),
+            StbModelSpec(
+                model = "MAG254",
+                userAgent = "Mozilla/5.0 (QtEmbedded; U; Linux; C) AppleWebKit/533.3 (KHTML, like Gecko) MAG254 stbapp ver: 2 rev: 250 Safari/533.3",
+                imageVersion = "218",
+                hwVersion = "1.7-BD-00",
+                verDescription = "ImageDescription: 0.2.18-r23-254; ImageDate: Thu Jan 1 00:00:00 UTC 2026; PORTAL version: 5.6.0; API Version: JS API version: 331; STB API version: 146; Player Engine version: 0x58c"
+            ),
+            StbModelSpec(
+                model = "MAG322",
+                userAgent = "Mozilla/5.0 (QtEmbedded; U; Linux; C) AppleWebKit/533.3 (KHTML, like Gecko) MAG322 stbapp ver: 2 rev: 250 Safari/533.3",
+                imageVersion = "220",
+                hwVersion = "2.12-BD-00",
+                verDescription = "ImageDescription: 2.20.06-322; ImageDate: Thu Jan 1 00:00:00 UTC 2026; PORTAL version: 5.6.0; API Version: JS API version: 343; STB API version: 146; Player Engine version: 0x58c"
+            ),
+            StbModelSpec(
+                model = "MAG424",
+                userAgent = "Mozilla/5.0 (QtEmbedded; U; Linux; C) AppleWebKit/533.3 (KHTML, like Gecko) MAG424 stbapp ver: 2 rev: 250 Safari/533.3",
+                imageVersion = "220",
+                hwVersion = "2.14-BD-00",
+                verDescription = "ImageDescription: 2.20.08-424; ImageDate: Thu Jan 1 00:00:00 UTC 2026; PORTAL version: 5.6.0; API Version: JS API version: 343; STB API version: 146; Player Engine version: 0x58c"
+            ),
+            StbModelSpec(
+                model = "MAG524",
+                userAgent = "Mozilla/5.0 (QtEmbedded; U; Linux; C) AppleWebKit/533.3 (KHTML, like Gecko) MAG524 stbapp ver: 2 rev: 250 Safari/533.3",
+                imageVersion = "220",
+                hwVersion = "2.15-BD-00",
+                verDescription = "ImageDescription: 2.20.10-524; ImageDate: Thu Jan 1 00:00:00 UTC 2026; PORTAL version: 5.6.0; API Version: JS API version: 343; STB API version: 146; Player Engine version: 0x58c"
+            )
+        )
+
+        val STB_MODEL_NAMES: List<String> = STB_MODELS.map { it.model }
+
+        fun modelSpecFor(model: String): StbModelSpec =
+            STB_MODELS.firstOrNull { it.model.equals(model.trim(), ignoreCase = true) } ?: STB_MODELS.first()
 
         val FALLBACK_USER_AGENTS = listOf(
             DEFAULT_USER_AGENT,
