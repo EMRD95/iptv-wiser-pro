@@ -467,41 +467,13 @@ class ContentRepository(
         }
         val liveCount = liveEntities.size
 
-        // VOD movies (+ capture any legacy Stalker 5.2 `is_series=1` items inside VOD!)
+        // VOD movies (+ capture any legacy Stalker 5.2 `is_series=1` items inside VOD!).
+        // Persist categories immediately and flush each page batch right into Room, capping initial
+        // sync to STALKER_INITIAL_PAGES so huge portals (100k+ titles at 14/page) finish in seconds
+        // instead of hours. Remaining categories/pages load lazily in MediaGridFragment.
         _syncState.value = SyncState.Running("Movie categories", step = "movies", liveDone = true, liveCount = liveCount)
         val movieCats = runCatching { c.movieCategories() }.getOrDefault(emptyList())
         val movieCatRestricted = movieCats.associate { it.id to (it.censored || isAdultName(it.name)) }
-        val vodAll = runCatching {
-            c.movieAndLegacySeriesItems(movieCats, onProgress = { cur, tot ->
-                _syncState.value = SyncState.Running(
-                    "Movies",
-                    current = cur,
-                    total = tot,
-                    step = "movies",
-                    liveDone = true,
-                    liveCount = liveCount,
-                    moviesCount = cur
-                )
-            })
-        }.getOrDefault(emptyList())
-        val movieItems = vodAll.filter { !it.isSeries }
-        val legacySeriesItems = vodAll.filter { it.isSeries }
-        val movieEntities = movieItems.mapIndexed { idx, m ->
-            MovieStreamEntity(
-                profileId = profile.id,
-                streamId = m.streamId,
-                name = m.name,
-                icon = m.icon,
-                categoryId = m.categoryId,
-                containerExtension = m.containerExtension,
-                rating = m.rating,
-                added = m.added,
-                tmdbId = m.tmdbId,
-                num = idx + 1,
-                url = m.cmd,
-                isAdult = m.isAdult || (movieCatRestricted[m.categoryId] == true) || isAdultName(m.name)
-            )
-        }
         db.withTransaction {
             val prevPrefs = db.movieDao().categories(profile.id).associateBy { it.categoryId }
             val catEntities = movieCats.mapIndexed { i, cat ->
@@ -515,12 +487,54 @@ class ContentRepository(
                     restricted = cat.censored || isAdultName(cat.name)
                 )
             }
-            db.movieDao().clearStreams(profile.id)
             db.movieDao().clearCategories(profile.id)
             chunked(catEntities, 300) { db.movieDao().insertCategories(it) }
-            chunked(movieEntities, 300) { db.movieDao().insertStreams(it) }
         }
-        val moviesCount = movieEntities.size
+
+        val flushedMovieIds = HashSet<String>()
+        val legacySeriesItems = ArrayList<dev.openstream.tv.data.api.StalkerVodItem>()
+        var moviesFlushed = 0
+        var moviesTotalReported = 0
+        val vodAll = runCatching {
+            c.movieAndLegacySeriesItems(
+                categories = movieCats,
+                maxPages = STALKER_INITIAL_PAGES,
+                onPageBatch = { batch, total ->
+                    if (total > 0) moviesTotalReported = total
+                    val batchMovies = batch.filter { !it.isSeries }
+                    val batchLegacy = batch.filter { it.isSeries }
+                    if (batchLegacy.isNotEmpty()) legacySeriesItems.addAll(batchLegacy)
+                    if (batchMovies.isNotEmpty()) {
+                        kotlinx.coroutines.runBlocking {
+                            val added = upsertStalkerMovies(profile.id, batchMovies, movieCatRestricted, moviesFlushed)
+                            moviesFlushed += added
+                            batchMovies.forEach { flushedMovieIds.add(it.streamId) }
+                        }
+                    }
+                    _syncState.value = SyncState.Running(
+                        "Movies",
+                        current = flushedMovieIds.size,
+                        total = moviesTotalReported,
+                        step = "movies",
+                        liveDone = true,
+                        liveCount = liveCount,
+                        moviesCount = flushedMovieIds.size
+                    )
+                }
+            )
+        }.getOrDefault(emptyList())
+        // If legacy test/mock path returned items without firing onPageBatch, flush them now.
+        if (flushedMovieIds.isEmpty()) {
+            val movieItems = vodAll.filter { !it.isSeries }
+            if (movieItems.isNotEmpty()) {
+                moviesFlushed += upsertStalkerMovies(profile.id, movieItems, movieCatRestricted, moviesFlushed)
+                movieItems.forEach { flushedMovieIds.add(it.streamId) }
+            }
+            if (legacySeriesItems.isEmpty()) {
+                legacySeriesItems.addAll(vodAll.filter { it.isSeries })
+            }
+        }
+        val moviesCount = db.movieDao().count(profile.id).coerceAtLeast(flushedMovieIds.size)
 
         // Series (modern Ministra `type=series`, falling back to legacy VOD `is_series=1` items)
         _syncState.value = SyncState.Running(
@@ -532,72 +546,215 @@ class ContentRepository(
             moviesCount = moviesCount
         )
         val modernSeriesCats = runCatching { c.seriesCategories() }.getOrDefault(emptyList())
+        val modernSeriesCatRestricted = modernSeriesCats.associate { it.id to (it.censored || isAdultName(it.name)) }
+        if (modernSeriesCats.isNotEmpty()) {
+            db.withTransaction {
+                val prevPrefs = db.seriesDao().categories(profile.id).associateBy { it.categoryId }
+                val catEntities = modernSeriesCats.mapIndexed { i, cat ->
+                    val prev = prevPrefs[cat.id]
+                    SeriesCategoryEntity(
+                        profileId = profile.id,
+                        categoryId = cat.id,
+                        name = cat.name,
+                        position = prev?.position ?: i,
+                        hidden = prev?.hidden ?: false,
+                        restricted = cat.censored || isAdultName(cat.name)
+                    )
+                }
+                db.seriesDao().clearCategories(profile.id)
+                chunked(catEntities, 300) { db.seriesDao().insertCategories(it) }
+            }
+        }
+
+        val flushedSeriesIds = HashSet<String>()
+        var seriesFlushed = 0
+        var seriesTotalReported = 0
         val modernSeriesItems = runCatching {
-            c.seriesStreams(modernSeriesCats, onProgress = { cur, tot ->
-                _syncState.value = SyncState.Running(
-                    "Series",
-                    current = cur,
-                    total = tot,
-                    step = "series",
-                    liveDone = true,
-                    moviesDone = true,
-                    liveCount = liveCount,
-                    moviesCount = moviesCount,
-                    seriesCount = cur
-                )
-            })
+            c.seriesStreams(
+                categories = modernSeriesCats,
+                maxPages = STALKER_INITIAL_PAGES,
+                onPageBatch = { batch, total ->
+                    if (total > 0) seriesTotalReported = total
+                    kotlinx.coroutines.runBlocking {
+                        val added = upsertStalkerSeries(profile.id, batch, "series", modernSeriesCatRestricted, seriesFlushed)
+                        seriesFlushed += added
+                        batch.forEach { flushedSeriesIds.add(it.streamId) }
+                    }
+                    _syncState.value = SyncState.Running(
+                        "Series",
+                        current = flushedSeriesIds.size,
+                        total = seriesTotalReported,
+                        step = "series",
+                        liveDone = true,
+                        moviesDone = true,
+                        liveCount = liveCount,
+                        moviesCount = moviesCount,
+                        seriesCount = flushedSeriesIds.size
+                    )
+                }
+            )
         }.getOrDefault(emptyList())
 
-        val useLegacy = modernSeriesItems.isEmpty() && legacySeriesItems.isNotEmpty()
-        val seriesCats = if (useLegacy) {
+        if (modernSeriesItems.isEmpty() && legacySeriesItems.isNotEmpty()) {
             val used = legacySeriesItems.map { it.categoryId }.toSet()
-            movieCats.filter { it.id in used }
-        } else modernSeriesCats
-        val seriesItems = if (useLegacy) legacySeriesItems else modernSeriesItems
-        val seriesCatRestricted = seriesCats.associate { it.id to (it.censored || isAdultName(it.name)) }
-        val seriesSourceTag = if (useLegacy) "vod" else "series"
-        val seriesEntities = seriesItems.mapIndexed { idx, s ->
-            SeriesStreamEntity(
-                profileId = profile.id,
-                seriesId = s.streamId,
-                name = s.name,
-                cover = s.icon,
-                categoryId = s.categoryId,
-                plot = s.plot,
-                cast = s.cast,
-                director = s.director,
-                genre = s.genre,
-                releaseDate = s.releaseDate,
-                lastModified = s.added,
-                rating = s.rating,
-                backdrop = s.backdrop,
-                episodeRunTime = s.duration,
-                tmdbId = s.tmdbId,
-                num = idx + 1,
-                url = "$seriesSourceTag:${s.cmd}",
-                isAdult = s.isAdult || (seriesCatRestricted[s.categoryId] == true) || isAdultName(s.name)
+            val legacyCats = movieCats.filter { it.id in used }
+            val legacyCatRestricted = legacyCats.associate { it.id to (it.censored || isAdultName(it.name)) }
+            db.withTransaction {
+                val prevPrefs = db.seriesDao().categories(profile.id).associateBy { it.categoryId }
+                val catEntities = legacyCats.mapIndexed { i, cat ->
+                    val prev = prevPrefs[cat.id]
+                    SeriesCategoryEntity(
+                        profileId = profile.id,
+                        categoryId = cat.id,
+                        name = cat.name,
+                        position = prev?.position ?: i,
+                        hidden = prev?.hidden ?: false,
+                        restricted = cat.censored || isAdultName(cat.name)
+                    )
+                }
+                db.seriesDao().clearCategories(profile.id)
+                chunked(catEntities, 300) { db.seriesDao().insertCategories(it) }
+            }
+            upsertStalkerSeries(profile.id, legacySeriesItems, "vod", legacyCatRestricted, 0)
+            legacySeriesItems.forEach { flushedSeriesIds.add(it.streamId) }
+        }
+        val seriesCount = db.seriesDao().count(profile.id).coerceAtLeast(flushedSeriesIds.size)
+        return Triple(liveCount, moviesCount, seriesCount)
+    }
+
+    data class StalkerCachedPage(
+        val itemIds: List<String>,
+        val totalItems: Int,
+        val maxPageItems: Int,
+        val rawCount: Int
+    )
+
+    private suspend fun upsertStalkerMovies(
+        profileId: Long,
+        items: List<dev.openstream.tv.data.api.StalkerVodItem>,
+        restrictedCats: Map<String, Boolean>,
+        startNum: Int
+    ): Int {
+        if (items.isEmpty()) return 0
+        val ids = items.map { it.streamId }.distinct()
+        val existing = db.movieDao().byStreamIds(profileId, ids).map { it.streamId }.toSet()
+        val toInsert = ArrayList<MovieStreamEntity>(items.size)
+        val seen = HashSet<String>(existing)
+        var n = startNum
+        for (m in items) {
+            if (!seen.add(m.streamId)) continue
+            n++
+            toInsert.add(
+                MovieStreamEntity(
+                    profileId = profileId,
+                    streamId = m.streamId,
+                    name = m.name,
+                    icon = m.icon,
+                    categoryId = m.categoryId,
+                    containerExtension = m.containerExtension,
+                    rating = m.rating,
+                    added = m.added,
+                    tmdbId = m.tmdbId,
+                    num = n,
+                    url = m.cmd,
+                    isAdult = m.isAdult || (restrictedCats[m.categoryId] == true) || isAdultName(m.name)
+                )
             )
         }
-        db.withTransaction {
-            val prevPrefs = db.seriesDao().categories(profile.id).associateBy { it.categoryId }
-            val catEntities = seriesCats.mapIndexed { i, cat ->
-                val prev = prevPrefs[cat.id]
-                SeriesCategoryEntity(
-                    profileId = profile.id,
-                    categoryId = cat.id,
-                    name = cat.name,
-                    position = prev?.position ?: i,
-                    hidden = prev?.hidden ?: false,
-                    restricted = cat.censored || isAdultName(cat.name)
-                )
+        if (toInsert.isNotEmpty()) {
+            db.withTransaction {
+                chunked(toInsert, 300) { db.movieDao().insertStreams(it) }
             }
-            db.seriesDao().clearStreams(profile.id)
-            db.seriesDao().clearCategories(profile.id)
-            chunked(catEntities, 300) { db.seriesDao().insertCategories(it) }
-            chunked(seriesEntities, 300) { db.seriesDao().insertStreams(it) }
         }
-        return Triple(liveCount, moviesCount, seriesEntities.size)
+        return toInsert.size
     }
+
+    private suspend fun upsertStalkerSeries(
+        profileId: Long,
+        items: List<dev.openstream.tv.data.api.StalkerVodItem>,
+        sourceTag: String,
+        restrictedCats: Map<String, Boolean>,
+        startNum: Int
+    ): Int {
+        if (items.isEmpty()) return 0
+        val ids = items.map { it.streamId }.distinct()
+        val existing = db.seriesDao().bySeriesIds(profileId, ids).map { it.seriesId }.toSet()
+        val toInsert = ArrayList<SeriesStreamEntity>(items.size)
+        val seen = HashSet<String>(existing)
+        var n = startNum
+        for (s in items) {
+            if (!seen.add(s.streamId)) continue
+            n++
+            toInsert.add(
+                SeriesStreamEntity(
+                    profileId = profileId,
+                    seriesId = s.streamId,
+                    name = s.name,
+                    cover = s.icon,
+                    categoryId = s.categoryId,
+                    plot = s.plot,
+                    cast = s.cast,
+                    director = s.director,
+                    genre = s.genre,
+                    releaseDate = s.releaseDate,
+                    lastModified = s.added,
+                    rating = s.rating,
+                    backdrop = s.backdrop,
+                    episodeRunTime = s.duration,
+                    tmdbId = s.tmdbId,
+                    num = n,
+                    url = "$sourceTag:${s.cmd}",
+                    isAdult = s.isAdult || (restrictedCats[s.categoryId] == true) || isAdultName(s.name)
+                )
+            )
+        }
+        if (toInsert.isNotEmpty()) {
+            db.withTransaction {
+                chunked(toInsert, 300) { db.seriesDao().insertStreams(it) }
+            }
+        }
+        return toInsert.size
+    }
+
+    /** Lazy page loader for Stalker VOD/Series categories (14 items/page on typical portals). */
+    suspend fun fetchAndCacheStalkerPage(
+        profile: ProfileEntity,
+        kind: String,
+        categoryId: String,
+        page: Int,
+        sort: String = "added",
+        search: String = ""
+    ): StalkerCachedPage = withContext(Dispatchers.IO) {
+        if (profile.type != "stalker") return@withContext StalkerCachedPage(emptyList(), 0, 0, 0)
+        val c = stalkerClient(profile)
+        if (kind == "movie") {
+            val restrictedCats = db.movieDao().categories(profile.id).associate { it.categoryId to it.restricted }
+            val resp = c.moviePage(categoryId = categoryId, page = page, sortBy = sort, search = search)
+            val movies = resp.items.filter { !it.isSeries }
+            val baseNum = db.movieDao().count(profile.id)
+            upsertStalkerMovies(profile.id, movies, restrictedCats, baseNum)
+            StalkerCachedPage(movies.map { it.streamId }, resp.totalItems, resp.maxPageItems, resp.items.size)
+        } else {
+            val restrictedCats = db.seriesDao().categories(profile.id).associate { it.categoryId to it.restricted }
+            val resp = c.seriesPage(categoryId = categoryId, page = page, sortBy = sort, search = search)
+            val baseNum = db.seriesDao().count(profile.id)
+            upsertStalkerSeries(profile.id, resp.items, "series", restrictedCats, baseNum)
+            StalkerCachedPage(resp.items.map { it.streamId }, resp.totalItems, resp.maxPageItems, resp.items.size)
+        }
+    }
+
+    /** Fast server-side search for Stalker VOD/Series; caches hits in Room so detail pages work offline. */
+    suspend fun searchAndCacheStalker(
+        profile: ProfileEntity,
+        kind: String,
+        query: String
+    ): Int = withContext(Dispatchers.IO) {
+        if (profile.type != "stalker" || query.isBlank()) return@withContext 0
+        val res = fetchAndCacheStalkerPage(profile, kind, "*", page = 1, sort = "added", search = query.trim())
+        res.itemIds.size
+    }
+
+    private val STALKER_INITIAL_PAGES = 3
 
     /**
      * Resolves the playable stream URL across all profile types:

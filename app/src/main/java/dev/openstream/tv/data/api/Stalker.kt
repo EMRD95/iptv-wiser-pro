@@ -91,6 +91,12 @@ data class StalkerPlayLink(
     val subtitles: List<StalkerSubtitle> = emptyList()
 )
 
+data class StalkerPage<T>(
+    val items: List<T>,
+    val totalItems: Int,
+    val maxPageItems: Int
+)
+
 data class StalkerCategory(
     val id: String,
     val name: String,
@@ -547,7 +553,9 @@ class StalkerClient(
         type: String,
         action: String,
         baseParams: Map<String, String>,
+        maxPages: Int = maxPagesHard,
         onProgress: ((current: Int, total: Int) -> Unit)? = null,
+        onPage: ((items: List<JSONObject>, total: Int) -> Unit)? = null,
         isCancelled: () -> Boolean = { false }
     ): List<JSONObject> {
         val out = ArrayList<JSONObject>()
@@ -556,8 +564,9 @@ class StalkerClient(
         var pageSize = 0
         var prevFirstSig = ""
         val seenIds = HashSet<String>()
+        val limitPages = maxPages.coerceIn(1, maxPagesHard)
 
-        while (page <= maxPagesHard) {
+        while (page <= limitPages) {
             if (isCancelled()) break
             if (page > 1 && pageDelayMs > 0L) Thread.sleep(pageDelayMs)
             val params = LinkedHashMap(baseParams)
@@ -579,28 +588,37 @@ class StalkerClient(
             if (firstSig == prevFirstSig) break
             prevFirstSig = firstSig
 
-            var addedThisPage = 0
+            val pageAdded = ArrayList<JSONObject>(items.size)
             for (obj in items) {
                 val id = obj.str("id").ifBlank { obj.str("ch_id") }.ifBlank { obj.str("cmd") }
                 if (id.isNotBlank()) {
                     if (seenIds.add(id)) {
                         out.add(obj)
-                        addedThisPage++
+                        pageAdded.add(obj)
                     }
                 } else {
                     out.add(obj)
-                    addedThisPage++
+                    pageAdded.add(obj)
                 }
+            }
+            if (pageAdded.isNotEmpty()) {
+                onPage?.invoke(pageAdded, expectedTotal)
             }
             onProgress?.invoke(out.size, expectedTotal)
 
-            if (addedThisPage == 0) break
+            if (pageAdded.isEmpty()) break
             if (expectedTotal > 0 && out.size >= expectedTotal) break
             if (maxPageItems > 0 && items.size < maxPageItems) break
             if (expectedTotal <= 0 && items.size < pageSize) break
             page++
         }
         return out
+    }
+
+    private fun stalkerSortParam(sortBy: String): String = when (sortBy.lowercase(Locale.ROOT)) {
+        "name" -> "name"
+        "rating" -> "rating"
+        else -> "added"
     }
 
     // -----------------------------------------------------------------------
@@ -705,16 +723,51 @@ class StalkerClient(
         return parseCategories(extractArray(env))
     }
 
+    fun moviePage(
+        categoryId: String,
+        page: Int,
+        sortBy: String = "added",
+        search: String = ""
+    ): StalkerPage<StalkerVodItem> {
+        val cat = categoryId.ifBlank { "*" }
+        val params = LinkedHashMap<String, String>()
+        params["category"] = cat
+        params["fav"] = "0"
+        params["sortby"] = stalkerSortParam(sortBy)
+        params["hd"] = "0"
+        if (search.isNotBlank()) params["search"] = search.trim()
+        params["p"] = page.coerceAtLeast(1).toString()
+        val env = api("vod", "get_ordered_list", params)
+        val (objs, total, maxPage) = extractListPayload(env)
+        val offset = (page.coerceAtLeast(1) - 1) * maxPage.coerceAtLeast(objs.size.coerceAtLeast(1))
+        val parsed = objs.mapIndexedNotNull { idx, obj ->
+            if (cat != "*" && obj.str("category_id").isBlank()) obj.put("category_id", cat)
+            parseVod(obj, offset + idx + 1)
+        }
+        return StalkerPage(parsed, total, maxPage)
+    }
+
     fun movieAndLegacySeriesItems(
         categories: List<StalkerCategory>,
+        maxPages: Int = maxPagesHard,
         onProgress: ((current: Int, total: Int) -> Unit)? = null,
+        onPageBatch: ((items: List<StalkerVodItem>, total: Int) -> Unit)? = null,
         isCancelled: () -> Boolean = { false }
     ): List<StalkerVodItem> {
+        var batchNum = 0
         val allRaw = fetchAllPages(
             type = "vod",
             action = "get_ordered_list",
             baseParams = mapOf("category" to "*", "fav" to "0", "sortby" to "added", "hd" to "0"),
+            maxPages = maxPages,
             onProgress = onProgress,
+            onPage = onPageBatch?.let { cb ->
+                { pageObjs, total ->
+                    val parsed = pageObjs.mapIndexedNotNull { idx, obj -> parseVod(obj, batchNum + idx + 1) }
+                    batchNum += pageObjs.size
+                    if (parsed.isNotEmpty()) cb(parsed, total)
+                }
+            },
             isCancelled = isCancelled
         )
         val rawItems = if (allRaw.isNotEmpty() || categories.isEmpty()) {
@@ -722,22 +775,33 @@ class StalkerClient(
         } else {
             val perCat = ArrayList<JSONObject>()
             val seen = HashSet<String>()
+            var fetchedPages = 0
             for (cat in categories) {
-                if (isCancelled()) break
+                if (isCancelled() || fetchedPages >= maxPages) break
+                val remaining = (maxPages - fetchedPages).coerceAtLeast(1)
                 val catItems = runCatching {
                     fetchAllPages(
                         type = "vod",
                         action = "get_ordered_list",
                         baseParams = mapOf("category" to cat.id, "fav" to "0", "sortby" to "added", "hd" to "0"),
+                        maxPages = remaining,
                         isCancelled = isCancelled
                     )
                 }.getOrDefault(emptyList())
+                fetchedPages += (catItems.size / 14).coerceAtLeast(1)
+                val added = ArrayList<JSONObject>(catItems.size)
                 for (obj in catItems) {
                     val id = obj.str("id")
                     if (id.isBlank() || seen.add(id)) {
                         if (obj.str("category_id").isBlank()) obj.put("category_id", cat.id)
                         perCat.add(obj)
+                        added.add(obj)
                     }
+                }
+                if (added.isNotEmpty() && onPageBatch != null) {
+                    val parsed = added.mapIndexedNotNull { idx, obj -> parseVod(obj, batchNum + idx + 1) }
+                    batchNum += added.size
+                    if (parsed.isNotEmpty()) onPageBatch(parsed, 0)
                 }
                 onProgress?.invoke(perCat.size, 0)
             }
@@ -824,17 +888,54 @@ class StalkerClient(
         }
     }
 
+    fun seriesPage(
+        categoryId: String,
+        page: Int,
+        sortBy: String = "added",
+        search: String = ""
+    ): StalkerPage<StalkerVodItem> {
+        val cat = categoryId.ifBlank { "*" }
+        val params = LinkedHashMap<String, String>()
+        params["category"] = cat
+        params["fav"] = "0"
+        params["sortby"] = stalkerSortParam(sortBy)
+        params["hd"] = "0"
+        if (search.isNotBlank()) params["search"] = search.trim()
+        params["p"] = page.coerceAtLeast(1).toString()
+        val env = api("series", "get_ordered_list", params)
+        val (objs, total, maxPage) = extractListPayload(env)
+        val offset = (page.coerceAtLeast(1) - 1) * maxPage.coerceAtLeast(objs.size.coerceAtLeast(1))
+        val parsed = objs.mapIndexedNotNull { idx, obj ->
+            if (cat != "*" && obj.str("category_id").isBlank()) obj.put("category_id", cat)
+            parseVod(obj, offset + idx + 1)?.copy(isSeries = true)
+        }
+        return StalkerPage(parsed, total, maxPage)
+    }
+
     fun seriesStreams(
         categories: List<StalkerCategory>,
+        maxPages: Int = maxPagesHard,
         onProgress: ((current: Int, total: Int) -> Unit)? = null,
+        onPageBatch: ((items: List<StalkerVodItem>, total: Int) -> Unit)? = null,
         isCancelled: () -> Boolean = { false }
     ): List<StalkerVodItem> {
+        var batchNum = 0
         val allRaw = try {
             fetchAllPages(
                 type = "series",
                 action = "get_ordered_list",
                 baseParams = mapOf("category" to "*", "fav" to "0", "sortby" to "added", "hd" to "0"),
+                maxPages = maxPages,
                 onProgress = onProgress,
+                onPage = onPageBatch?.let { cb ->
+                    { pageObjs, total ->
+                        val parsed = pageObjs.mapIndexedNotNull { idx, obj ->
+                            parseVod(obj, batchNum + idx + 1)?.copy(isSeries = true)
+                        }
+                        batchNum += pageObjs.size
+                        if (parsed.isNotEmpty()) cb(parsed, total)
+                    }
+                },
                 isCancelled = isCancelled
             )
         } catch (_: Exception) {
@@ -845,22 +946,35 @@ class StalkerClient(
         } else {
             val perCat = ArrayList<JSONObject>()
             val seen = HashSet<String>()
+            var fetchedPages = 0
             for (cat in categories) {
-                if (isCancelled()) break
+                if (isCancelled() || fetchedPages >= maxPages) break
+                val remaining = (maxPages - fetchedPages).coerceAtLeast(1)
                 val catItems = runCatching {
                     fetchAllPages(
                         type = "series",
                         action = "get_ordered_list",
                         baseParams = mapOf("category" to cat.id, "fav" to "0", "sortby" to "added", "hd" to "0"),
+                        maxPages = remaining,
                         isCancelled = isCancelled
                     )
                 }.getOrDefault(emptyList())
+                fetchedPages += (catItems.size / 14).coerceAtLeast(1)
+                val added = ArrayList<JSONObject>(catItems.size)
                 for (obj in catItems) {
                     val id = obj.str("id")
                     if (id.isBlank() || seen.add(id)) {
                         if (obj.str("category_id").isBlank()) obj.put("category_id", cat.id)
                         perCat.add(obj)
+                        added.add(obj)
                     }
+                }
+                if (added.isNotEmpty() && onPageBatch != null) {
+                    val parsed = added.mapIndexedNotNull { idx, obj ->
+                        parseVod(obj, batchNum + idx + 1)?.copy(isSeries = true)
+                    }
+                    batchNum += added.size
+                    if (parsed.isNotEmpty()) onPageBatch(parsed, 0)
                 }
                 onProgress?.invoke(perCat.size, 0)
             }
@@ -1078,9 +1192,13 @@ class StalkerClient(
             seriesArg = ""
         }
 
-        // Some Ministra 5.6 builds reject direct URLs on itv/vod create_link with error="link_fault"
-        // and require `ffrt http://localhost/ch/<id>` (live) or `/media/<id>.mpg` (VOD).
+        // Some Ministra 5.6 / XUI.one builds reject direct URLs on itv/vod create_link with
+        // error="link_fault" OR return HTTP 200 with js.id=null and empty `stream=` in play/live.php.
+        // Prefer `ffrt http://localhost/ch/<id>` first when live rawCmd already looks like a play/live.php URL.
         val cmdAttempts = LinkedHashSet<String>()
+        val isLivePlayUrl = kind == "live" && desc == null && streamId.isNotBlank() &&
+            cmdToSend.contains("/play/live.php", ignoreCase = true)
+        if (isLivePlayUrl) cmdAttempts.add("ffrt http://localhost/ch/$streamId")
         if (cmdToSend.isNotBlank()) cmdAttempts.add(cmdToSend)
         if (desc == null && streamId.isNotBlank()) {
             when (kind) {
@@ -1089,35 +1207,55 @@ class StalkerClient(
             }
         }
 
+        // XUI.one / Stalker portals list series under `type=series` but return an empty body on
+        // `type=series&action=create_link`; they require `type=vod&action=create_link`.
+        val typeAttempts = if (desc != null || kind == "episode") {
+            listOf(portalType, "vod").distinct()
+        } else {
+            listOf(portalType)
+        }
+
         var lastError: Exception? = null
-        for (attemptCmd in cmdAttempts) {
-            val extra = LinkedHashMap<String, String>()
-            extra["cmd"] = attemptCmd
-            extra["series"] = seriesArg
-            extra["forced_storage"] = ""
-            extra["disable_ad"] = "0"
-            extra["download"] = "0"
-            try {
-                val env = api(portalType, "create_link", extra)
-                val js = env.optJSONObject("js")
-                val errStr = js?.str("error").orEmpty()
-                val outCmd = js?.str("cmd").orEmpty()
-                    .ifBlank { env.opt("js")?.let { if (it is String) it else "" }.orEmpty() }
-                if (outCmd.isNotBlank() && errStr.isBlank()) {
-                    val cleaned = cleanCmd(outCmd)
-                    if (cleaned.isNotBlank()) {
-                        val subs = parseSubtitles(js?.optJSONArray("subtitles"))
-                        return StalkerPlayLink(resolveMediaUrl(resolvedEndpoint, cleaned), subs)
+        for (attemptType in typeAttempts) {
+            for (attemptCmd in cmdAttempts) {
+                val extra = LinkedHashMap<String, String>()
+                extra["cmd"] = attemptCmd
+                extra["series"] = seriesArg
+                extra["forced_storage"] = ""
+                extra["disable_ad"] = "0"
+                extra["download"] = "0"
+                try {
+                    val env = api(attemptType, "create_link", extra)
+                    val js = env.optJSONObject("js")
+                    val errStr = js?.str("error").orEmpty()
+                    val outCmd = js?.str("cmd").orEmpty()
+                        .ifBlank { env.opt("js")?.let { if (it is String) it else "" }.orEmpty() }
+                    if (outCmd.isNotBlank() && errStr.isBlank()) {
+                        val cleaned = cleanCmd(outCmd)
+                        if (cleaned.isNotBlank()) {
+                            val resolved = resolveMediaUrl(resolvedEndpoint, cleaned)
+                            val jsIdMissing = kind == "live" && streamId.isNotBlank() &&
+                                js != null && js.has("id") && js.str("id").isBlank() &&
+                                resolved.contains("/play/live.php", ignoreCase = true)
+                            if (isBrokenPlayLink(resolved) || jsIdMissing) {
+                                lastError = StalkerException("Portal returned empty stream parameter")
+                                continue
+                            }
+                            val subs = parseSubtitles(js?.optJSONArray("subtitles"))
+                            return StalkerPlayLink(resolved, subs)
+                        }
                     }
+                    if (errStr.isNotBlank()) lastError = StalkerException("Portal error: $errStr")
+                } catch (e: Exception) {
+                    lastError = e
                 }
-                if (errStr.isNotBlank()) lastError = StalkerException("Portal error: $errStr")
-            } catch (e: Exception) {
-                lastError = e
             }
         }
 
         val cleanedFallback = cleanCmd(cmdToSend)
-        if (isDirectlyPlayableUrl(cleanedFallback)) return StalkerPlayLink(cleanedFallback)
+        if (isDirectlyPlayableUrl(cleanedFallback) && !isBrokenPlayLink(cleanedFallback)) {
+            return StalkerPlayLink(cleanedFallback)
+        }
         throw lastError ?: StalkerException("Empty stream URL from portal")
     }
 
@@ -1455,6 +1593,9 @@ class StalkerClient(
         }
 
         private val NOT_VALID_RE = Regex("\"not_valid\"\\s*:\\s*\"?1\"?(?:\\s*[,}])")
+        private val EMPTY_STREAM_PARAM_RE = Regex("[?&]stream=(?:&|$)")
+
+        fun isBrokenPlayLink(url: String): Boolean = EMPTY_STREAM_PARAM_RE.containsMatchIn(url)
 
         private fun isAuthFailure(raw: String): Boolean {
             if (raw.isEmpty()) return true

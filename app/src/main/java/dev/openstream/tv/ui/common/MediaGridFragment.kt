@@ -16,6 +16,7 @@ import coil.load
 import dev.openstream.tv.R
 import dev.openstream.tv.container
 import dev.openstream.tv.data.db.FavoriteEntity
+import dev.openstream.tv.data.db.ProfileEntity
 import dev.openstream.tv.databinding.FragmentGridBinding
 import dev.openstream.tv.databinding.ItemCategoryListRowBinding
 import dev.openstream.tv.databinding.ItemMediaCategoryRowBinding
@@ -31,6 +32,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
 /**
@@ -47,7 +50,10 @@ open class MediaGridFragment(private val kind: String) : Fragment() {
     private val b get() = _b!!
     protected val prefs by lazy { requireContext().container.prefs }
     protected val db by lazy { requireContext().container.db }
+    protected val repo by lazy { requireContext().container.repo }
     protected var profileId: Long = 0L
+    private var activeProfile: ProfileEntity? = null
+    private val isStalkerProfile: Boolean get() = activeProfile?.type == "stalker"
 
     private var categories: List<Pair<String, String>> = emptyList()
     private var categoryCounts: Map<String, Int> = emptyMap()
@@ -75,6 +81,13 @@ open class MediaGridFragment(private val kind: String) : Fragment() {
     private var hasMorePages = false
     private var nextOffset = 0
     private var selectedCategoryTotal = 0
+    private var remoteNextPage = 1
+    private var remoteHasMore = false
+    private var remoteTotalCount = 0
+    private var remotePageSize = 14
+    private val remoteSeenIds = HashSet<String>()
+    private val rowFetchSemaphore = Semaphore(2)
+    private val rowRemoteAttempted = HashSet<String>()
     private var hasLoadedOnce = false
     private var bodyMode = MODE_ROWS
     private var lastParentalSig: String = ""
@@ -327,6 +340,7 @@ open class MediaGridFragment(private val kind: String) : Fragment() {
         loadJob = viewLifecycleOwner.lifecycleScope.launch {
             val blocked = if (ParentalFilter.isActive(prefs)) ParentalFilter.sqlBlockedArg(prefs, kind) else null
             val snapshot = withContext(Dispatchers.IO) {
+                val prof = db.profileDao().byId(profileId)
                 val rawFavs = db.favoriteDao().list(profileId, kind)
                 val favs = ParentalFilter.filterFavorites(db, profileId, prefs, rawFavs).map { it.streamId }.toSet()
                 val countsRaw = if (kind == "movie") {
@@ -339,13 +353,17 @@ open class MediaGridFragment(private val kind: String) : Fragment() {
                 val counts = countsRaw.associate { it.categoryId to it.cnt }
                 val total = counts.values.sum()
                 val featured = fetchFeatured(favs, blocked)
-                Triple(favs, counts, Pair(total, featured))
+                listOf(prof, favs, counts, total, featured)
             }
             if (_b == null) return@launch
-            favIds = snapshot.first
-            categoryCounts = snapshot.second
-            totalCount = snapshot.third.first
-            val featured = snapshot.third.second
+            activeProfile = snapshot[0] as? ProfileEntity
+            @Suppress("UNCHECKED_CAST")
+            favIds = snapshot[1] as Set<String>
+            @Suppress("UNCHECKED_CAST")
+            categoryCounts = snapshot[2] as Map<String, Int>
+            totalCount = snapshot[3] as Int
+            @Suppress("UNCHECKED_CAST")
+            val featured = snapshot[4] as List<PosterItem>
 
             headerAdapter?.setListMode(listMode)
             headerAdapter?.setFeaturedVisible(!listMode && searchQuery.isEmpty() && featured.isNotEmpty())
@@ -356,27 +374,28 @@ open class MediaGridFragment(private val kind: String) : Fragment() {
                 val q = searchQuery
                 val blocked = if (ParentalFilter.isActive(prefs)) ParentalFilter.sqlBlockedArg(prefs, kind) else null
                 if (bodyMode != MODE_GRID) attachAdapter(MODE_GRID)
-                val results = withContext(Dispatchers.IO) {
-                    if (kind == "movie") {
-                        val list = if (blocked != null) db.movieDao().searchFiltered(profileId, q, blocked)
-                        else db.movieDao().search(profileId, q)
-                        list.map { m ->
-                            PosterItem("movie", m.streamId, m.name, "", m.icon, m.rating, 0, favIds.contains(m.streamId))
-                        }
-                    } else {
-                        val list = if (blocked != null) db.seriesDao().searchFiltered(profileId, q, blocked)
-                        else db.seriesDao().search(profileId, q)
-                        list.map { s ->
-                            PosterItem("series", s.seriesId, s.name, s.genre, s.cover, s.rating, 0, favIds.contains(s.seriesId))
-                        }
-                    }
-                }
+                val results = withContext(Dispatchers.IO) { searchLocal(q, blocked) }
                 if (_b == null || searchQuery != q) return@launch
                 posterAdapter?.submit(results)
                 hasMorePages = false
                 b.loading.visibility = View.GONE
-                b.empty.visibility = if (results.isEmpty()) View.VISIBLE else View.GONE
+                b.empty.visibility = if (results.isEmpty() && !(isStalkerProfile && q.length >= 2)) View.VISIBLE else View.GONE
                 headerAdapter?.setCountText(formatCount(results.size))
+
+                val prof = activeProfile
+                if (prof != null && prof.type == "stalker" && q.length >= 2) {
+                    val fetched = runCatching { repo.searchAndCacheStalker(prof, kind, q) }.getOrDefault(0)
+                    if (_b == null || searchQuery != q) return@launch
+                    if (fetched > 0) {
+                        val merged = withContext(Dispatchers.IO) { searchLocal(q, blocked) }
+                        if (_b == null || searchQuery != q) return@launch
+                        posterAdapter?.submit(merged)
+                        headerAdapter?.setCountText(formatCount(merged.size))
+                        b.empty.visibility = if (merged.isEmpty()) View.VISIBLE else View.GONE
+                    } else if (results.isEmpty()) {
+                        b.empty.visibility = View.VISIBLE
+                    }
+                }
             } else if (cat.isEmpty()) {
                 val targetMode = if (listMode) MODE_LIST else MODE_ROWS
                 if (bodyMode != targetMode) attachAdapter(targetMode)
@@ -386,7 +405,7 @@ open class MediaGridFragment(private val kind: String) : Fragment() {
                 }
                 categories.forEach { (id, name) ->
                     val cnt = categoryCounts[id] ?: 0
-                    if (cnt > 0) rows.add(RowEntry(id, name, cnt))
+                    if (cnt > 0 || isStalkerProfile) rows.add(RowEntry(id, name, cnt))
                 }
                 if (rows.isEmpty() && totalCount > 0) {
                     rows.add(RowEntry(CATEGORY_UNCATEGORIZED, getString(R.string.filter_all), totalCount))
@@ -398,10 +417,14 @@ open class MediaGridFragment(private val kind: String) : Fragment() {
                 }
                 b.loading.visibility = View.GONE
                 b.empty.visibility = if (rows.isEmpty() && totalCount == 0) View.VISIBLE else View.GONE
-                headerAdapter?.setCountText(formatCount(totalCount))
+                headerAdapter?.setCountText(if (isStalkerProfile && totalCount == 0 && rows.isNotEmpty()) "" else formatCount(totalCount))
             } else {
                 if (bodyMode != MODE_GRID) attachAdapter(MODE_GRID)
                 posterAdapter?.submit(emptyList())
+                remoteNextPage = 1
+                remoteHasMore = isStalkerProfile && cat != CATEGORY_FAV
+                remoteTotalCount = 0
+                remoteSeenIds.clear()
                 val blocked = if (ParentalFilter.isActive(prefs)) ParentalFilter.sqlBlockedArg(prefs, kind) else null
                 selectedCategoryTotal = if (cat == CATEGORY_FAV) favIds.size else withContext(Dispatchers.IO) {
                     val sqlCat = if (cat == CATEGORY_UNCATEGORIZED) "" else cat
@@ -413,9 +436,25 @@ open class MediaGridFragment(private val kind: String) : Fragment() {
                         else db.seriesDao().countInCategory(profileId, sqlCat)
                     }
                 }
-                headerAdapter?.setCountText(formatCount(selectedCategoryTotal))
-                hasMorePages = selectedCategoryTotal > 0
+                headerAdapter?.setCountText(if (isStalkerProfile && cat != CATEGORY_FAV && selectedCategoryTotal == 0) "" else formatCount(selectedCategoryTotal))
+                hasMorePages = selectedCategoryTotal > 0 || remoteHasMore
                 loadNextGridPage(initial = true)
+            }
+        }
+    }
+
+    private suspend fun searchLocal(q: String, blocked: List<String>?): List<PosterItem> {
+        return if (kind == "movie") {
+            val list = if (blocked != null) db.movieDao().searchFiltered(profileId, q, blocked)
+            else db.movieDao().search(profileId, q)
+            list.map { m ->
+                PosterItem("movie", m.streamId, m.name, "", m.icon, m.rating, 0, favIds.contains(m.streamId))
+            }
+        } else {
+            val list = if (blocked != null) db.seriesDao().searchFiltered(profileId, q, blocked)
+            else db.seriesDao().search(profileId, q)
+            list.map { s ->
+                PosterItem("series", s.seriesId, s.name, s.genre, s.cover, s.rating, 0, favIds.contains(s.seriesId))
             }
         }
     }
@@ -435,17 +474,94 @@ open class MediaGridFragment(private val kind: String) : Fragment() {
                     fetchPage(sqlCat, sort, PAGE_SIZE, offset, favIds)
                 }
             }
-            loadingPage = false
-            if (_b == null || selectedCategory != cat || currentSort != sort) return@launch
+            if (_b == null || selectedCategory != cat || currentSort != sort) {
+                loadingPage = false
+                return@launch
+            }
+
+            val dedupedLocal = page.filter { remoteSeenIds.add(it.id) }
             if (initial) {
-                posterAdapter?.submit(page)
-                b.loading.visibility = View.GONE
-                b.empty.visibility = if (page.isEmpty()) View.VISIBLE else View.GONE
-            } else {
-                posterAdapter?.append(page)
+                posterAdapter?.submit(dedupedLocal)
+                if (dedupedLocal.isNotEmpty()) b.loading.visibility = View.GONE
+            } else if (dedupedLocal.isNotEmpty()) {
+                posterAdapter?.append(dedupedLocal)
             }
             nextOffset += page.size
-            hasMorePages = page.size >= PAGE_SIZE && nextOffset < selectedCategoryTotal
+            val localHasMore = page.size >= PAGE_SIZE && nextOffset < selectedCategoryTotal
+
+            val prof = activeProfile
+            val shouldFetchRemote = prof != null && prof.type == "stalker" &&
+                cat != CATEGORY_FAV && cat != CATEGORY_UNCATEGORIZED && remoteHasMore &&
+                ((initial && dedupedLocal.size < STALKER_GRID_PREFILL) || (!initial && !localHasMore))
+
+            if (shouldFetchRemote) {
+                var loops = 0
+                val maxLoops = if (initial) 2 else 1
+                while (remoteHasMore && loops < maxLoops && (_b != null && selectedCategory == cat && currentSort == sort)) {
+                    loops++
+                    val reqPage = remoteNextPage
+                    val remote = runCatching {
+                        repo.fetchAndCacheStalkerPage(prof, kind, cat, page = reqPage, sort = sort)
+                    }.getOrNull()
+                    if (_b == null || selectedCategory != cat || currentSort != sort) {
+                        loadingPage = false
+                        return@launch
+                    }
+                    if (remote == null || remote.rawCount == 0) {
+                        remoteHasMore = false
+                        break
+                    }
+                    remoteNextPage = reqPage + 1
+                    if (remote.maxPageItems > 0) remotePageSize = remote.maxPageItems
+                    if (remote.totalItems > 0) {
+                        remoteTotalCount = remote.totalItems
+                        headerAdapter?.setCountText(formatCount(remoteTotalCount))
+                    }
+                    if (remote.rawCount < remotePageSize || (remoteTotalCount > 0 && reqPage * remotePageSize >= remoteTotalCount)) {
+                        remoteHasMore = false
+                    }
+                    val blocked = if (ParentalFilter.isActive(prefs)) ParentalFilter.sqlBlockedArg(prefs, kind) else null
+                    val fetchedItems = withContext(Dispatchers.IO) { fetchByIds(remote.itemIds, favIds, blocked) }
+                    val newItems = fetchedItems.filter { remoteSeenIds.add(it.id) }
+                    if (newItems.isNotEmpty()) {
+                        posterAdapter?.append(newItems)
+                        b.loading.visibility = View.GONE
+                        b.empty.visibility = View.GONE
+                    } else if (remote.itemIds.isNotEmpty() && reqPage > 1) {
+                        // Server repeated the same page -> stop paging to prevent loops.
+                        remoteHasMore = false
+                        break
+                    }
+                    if ((posterAdapter?.itemCount ?: 0) >= STALKER_GRID_PREFILL) break
+                }
+            }
+
+            loadingPage = false
+            if (_b == null || selectedCategory != cat || currentSort != sort) return@launch
+            b.loading.visibility = View.GONE
+            b.empty.visibility = if ((posterAdapter?.itemCount ?: 0) == 0) View.VISIBLE else View.GONE
+            hasMorePages = localHasMore || remoteHasMore
+        }
+    }
+
+    private suspend fun fetchByIds(ids: List<String>, favs: Set<String>, blocked: List<String>?): List<PosterItem> {
+        if (ids.isEmpty()) return emptyList()
+        val blockedSet = blocked?.toSet().orEmpty()
+        val parentalOn = blocked != null
+        return if (kind == "movie") {
+            val map = db.movieDao().byStreamIds(profileId, ids).associateBy { it.streamId }
+            ids.mapNotNull { id ->
+                val m = map[id] ?: return@mapNotNull null
+                if (parentalOn && (m.isAdult || m.categoryId in blockedSet)) return@mapNotNull null
+                PosterItem("movie", m.streamId, m.name, "", m.icon, m.rating, 0, favs.contains(m.streamId))
+            }
+        } else {
+            val map = db.seriesDao().bySeriesIds(profileId, ids).associateBy { it.seriesId }
+            ids.mapNotNull { id ->
+                val s = map[id] ?: return@mapNotNull null
+                if (parentalOn && (s.isAdult || s.categoryId in blockedSet)) return@mapNotNull null
+                PosterItem("series", s.seriesId, s.name, s.genre, s.cover, s.rating, 0, favs.contains(s.seriesId))
+            }
         }
     }
 
@@ -466,8 +582,31 @@ open class MediaGridFragment(private val kind: String) : Fragment() {
                 }
             }
             if (_b == null || currentSort != sort) return@launch
-            rowCache.put(key, items)
-            onLoaded(items)
+            if (items.isNotEmpty()) {
+                rowCache.put(key, items)
+                onLoaded(items)
+                return@launch
+            }
+            val prof = activeProfile
+            if (prof != null && prof.type == "stalker" &&
+                entry.categoryId != CATEGORY_FAV && entry.categoryId != CATEGORY_UNCATEGORIZED &&
+                rowRemoteAttempted.add(entry.categoryId)
+            ) {
+                delay(150)
+                if (_b == null || currentSort != sort) return@launch
+                val remoteItems = rowFetchSemaphore.withPermit {
+                    if (_b == null || currentSort != sort) return@withPermit emptyList()
+                    runCatching {
+                        repo.fetchAndCacheStalkerPage(prof, kind, entry.categoryId, page = 1, sort = sort)
+                    }.getOrNull() ?: return@withPermit emptyList()
+                    withContext(Dispatchers.IO) { fetchPage(entry.categoryId, sort, ROW_LIMIT, 0, favIds) }
+                }
+                if (_b == null || currentSort != sort) return@launch
+                if (remoteItems.isNotEmpty()) {
+                    rowCache.put(key, remoteItems)
+                    onLoaded(remoteItems)
+                }
+            }
         }
     }
 
@@ -558,6 +697,10 @@ open class MediaGridFragment(private val kind: String) : Fragment() {
             val active = prefs.activeProfileId
             val sig = ParentalFilter.signature(prefs)
             if (active != profileId || sig != lastParentalSig) {
+                if (active != profileId) {
+                    rowRemoteAttempted.clear()
+                    activeProfile = null
+                }
                 profileId = active
                 lastParentalSig = sig
                 rowCache.evictAll()
@@ -702,7 +845,7 @@ open class MediaGridFragment(private val kind: String) : Fragment() {
         override fun onBindViewHolder(holder: VH, position: Int) {
             val entry = rows[position]
             holder.binding.catRowName.text = entry.title
-            holder.binding.catRowCount.text = entry.count.toString()
+            holder.binding.catRowCount.text = if (entry.count > 0) entry.count.toString() else "⋯"
             holder.binding.root.setOnClickListener { onClick(entry) }
         }
 
@@ -756,7 +899,7 @@ open class MediaGridFragment(private val kind: String) : Fragment() {
             val tag = "$version:${entry.categoryId}"
             holder.boundTag = tag
             holder.binding.rowTitle.text = entry.title
-            holder.binding.rowCount.text = entry.count.toString()
+            holder.binding.rowCount.text = if (entry.count > 0) entry.count.toString() else "⋯"
             holder.binding.rowMore.setOnClickListener { onMore(entry) }
             holder.adapter.submit(emptyList())
             loadRow(entry) { items ->
@@ -779,6 +922,7 @@ open class MediaGridFragment(private val kind: String) : Fragment() {
         private const val MODE_GRID = 2
         private const val PAGE_SIZE = 60
         private const val ROW_LIMIT = 15
+        private const val STALKER_GRID_PREFILL = 28
         private const val CATEGORY_FAV = "__fav"
         private const val CATEGORY_UNCATEGORIZED = "__all_uncat"
     }

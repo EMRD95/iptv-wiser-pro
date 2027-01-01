@@ -702,4 +702,153 @@ class StalkerPortalTest {
         assertEquals("alice", payload.portalLogin)
         assertEquals("pw123", payload.portalPassword)
     }
+
+    @Test
+    fun xuiEmptyStreamParamAndSeriesVodCreateLinkFallbackWork() {
+        val seenCreateLinks = ArrayList<String>()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path ?: ""
+                return when {
+                    path.contains("action=handshake") -> MockResponse().setBody("{\"js\":{\"token\":\"XUI_TOK\"}}")
+                    path.contains("action=get_profile") -> MockResponse().setBody("{\"js\":{\"status\":0,\"blocked\":0,\"default_timezone\":\"UTC\"}}")
+                    path.contains("action=get_main_info") -> MockResponse().setBody("{\"js\":{}}")
+                    path.contains("type=itv") && path.contains("action=create_link") -> {
+                        seenCreateLinks.add(path)
+                        if (path.contains("localhost%2Fch%2F777")) {
+                            MockResponse().setBody("{\"js\":{\"id\":\"777\",\"cmd\":\"ffmpeg http://portal.example:80/play/live.php?mac=00:1A:79:11:22:33&stream=777&extension=ts&play_token=OK1\",\"error\":\"\"}}")
+                        } else {
+                            // XUI.one quirk: raw play/live.php cmd returns HTTP 200 with id=null & empty stream=
+                            MockResponse().setBody("{\"js\":{\"id\":null,\"cmd\":\"ffmpeg http://portal.example:80/play/live.php?mac=00:1A:79:11:22:33&stream=&extension=ts&play_token=BAD\",\"error\":\"\"}}")
+                        }
+                    }
+                    path.contains("type=series") && path.contains("action=create_link") -> {
+                        seenCreateLinks.add(path)
+                        // XUI.one returns an empty body on type=series&action=create_link!
+                        MockResponse().setBody("")
+                    }
+                    path.contains("type=vod") && path.contains("action=create_link") -> {
+                        seenCreateLinks.add(path)
+                        MockResponse().setBody("{\"js\":{\"id\":\"9001\",\"cmd\":\"ffmpeg http://portal.example:80/play/movie.php?mac=00:1A:79:11:22:33&stream=9001.mkv&play_token=EP1&type=series\",\"error\":\"\"}}")
+                    }
+                    else -> MockResponse().setBody("{\"js\":{}}")
+                }
+            }
+        }
+
+        val c = StalkerClient(baseUrl() + "/c/server/load.php", "00:1A:79:11:22:33", retryDelayMs = 1L)
+        c.login()
+
+        // Broken raw play/live.php cmd -> must prefer ffrt http://localhost/ch/777 first and return valid stream=777!
+        val liveUrl = c.createLink(
+            "live",
+            "ffmpeg http://portal.example:80/play/live.php?mac=00:1A:79:11:22:33&stream=777&extension=ts&play_token=OLD",
+            streamId = "777"
+        )
+        assertEquals("http://portal.example:80/play/live.php?mac=00:1A:79:11:22:33&stream=777&extension=ts&play_token=OK1", liveUrl)
+        assertTrue("First live attempt should use ffrt http://localhost/ch/777", seenCreateLinks.first().contains("localhost%2Fch%2F777"))
+
+        // Also guard isBrokenPlayLink directly
+        assertTrue(StalkerClient.isBrokenPlayLink("http://portal.example/play/live.php?mac=AA&stream=&extension=ts"))
+        assertTrue(StalkerClient.isBrokenPlayLink("http://portal.example/play/live.php?stream="))
+        assertFalse(StalkerClient.isBrokenPlayLink("http://portal.example/play/live.php?mac=AA&stream=777&extension=ts"))
+
+        // Series episode with type=series must fall back to type=vod&action=create_link!
+        val epDesc = StalkerClient.encodeEpisodeCmd(
+            dev.openstream.tv.data.api.StalkerEpisodeDescriptor(
+                type = "series",
+                videoId = "500:500",
+                seasonId = "500:1",
+                episodeId = "500_1_2",
+                seriesNumber = 2,
+                parentCmd = "BASE64_CMD"
+            )
+        )
+        val epUrl = c.createLink("episode", epDesc, streamId = "500_1_2")
+        assertEquals("http://portal.example:80/play/movie.php?mac=00:1A:79:11:22:33&stream=9001.mkv&play_token=EP1&type=series", epUrl)
+        assertTrue(seenCreateLinks.any { it.contains("type=vod") && it.contains("action=create_link") && it.contains("series=2") })
+    }
+
+    @Test
+    fun largeCatalogFastSyncCapsPagesPersistsAllCategoriesAndLazyLoadsDeduped() = runBlocking {
+        val vodAllPages = AtomicInteger(0)
+        val vodCat3702Pages = AtomicInteger(0)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path ?: ""
+                return when {
+                    path.contains("action=handshake") -> MockResponse().setBody("{\"js\":{\"token\":\"BIG_TOK\"}}")
+                    path.contains("action=get_profile") -> MockResponse().setBody("{\"js\":{\"status\":0,\"blocked\":0,\"default_timezone\":\"UTC\"}}")
+                    path.contains("action=get_main_info") -> MockResponse().setBody("{\"js\":{}}")
+                    path.contains("type=itv") && path.contains("action=get_genres") ->
+                        MockResponse().setBody("{\"js\":[{\"id\":\"1\",\"title\":\"General\"}]}")
+                    path.contains("type=itv") && path.contains("action=get_all_channels") ->
+                        MockResponse().setBody("{\"js\":{\"data\":[{\"id\":\"10\",\"name\":\"Ch 10\",\"tv_genre_id\":\"1\",\"cmd\":\"ffrt http://localhost/ch/10\"}]}}")
+                    path.contains("type=vod") && path.contains("action=get_categories") ->
+                        MockResponse().setBody("{\"js\":[{\"id\":\"100\",\"title\":\"New Releases\"},{\"id\":\"3702\",\"title\":\"Prime\"},{\"id\":\"999\",\"title\":\"XXX Adults\",\"censored\":1}]}")
+                    path.contains("type=vod") && path.contains("search=matrix") ->
+                        MockResponse().setBody("{\"js\":{\"total_items\":1,\"max_page_items\":14,\"data\":[{\"id\":\"777001\",\"name\":\"The Matrix\",\"category_id\":\"100\",\"cmd\":\"CMD_MATRIX\"}]}}")
+                    path.contains("type=vod") && path.contains("category=3702") -> {
+                        vodCat3702Pages.incrementAndGet()
+                        val p = path.substringAfter("p=", "1").substringBefore('&').toIntOrNull() ?: 1
+                        val items = (1..14).joinToString(",") { i ->
+                            val id = 50000 + p * 100 + i
+                            "{\"id\":\"$id\",\"name\":\"Prime Film $id\",\"category_id\":\"3702\",\"cmd\":\"CMD_$id\"}"
+                        }
+                        MockResponse().setBody("{\"js\":{\"total_items\":28,\"max_page_items\":14,\"data\":[$items]}}")
+                    }
+                    path.contains("type=vod") && path.contains("category=*") -> {
+                        vodAllPages.incrementAndGet()
+                        val p = path.substringAfter("p=", "1").substringBefore('&').toIntOrNull() ?: 1
+                        val items = (1..14).joinToString(",") { i ->
+                            val id = p * 100 + i
+                            "{\"id\":\"$id\",\"name\":\"Movie $id\",\"category_id\":\"100\",\"cmd\":\"CMD_$id\"}"
+                        }
+                        MockResponse().setBody("{\"js\":{\"total_items\":175850,\"max_page_items\":14,\"data\":[$items]}}")
+                    }
+                    path.contains("type=series") && path.contains("action=get_categories") ->
+                        MockResponse().setBody("{\"js\":[{\"id\":\"200\",\"title\":\"Drama\"},{\"id\":\"201\",\"title\":\"Sci-Fi\"}]}")
+                    path.contains("type=series") && path.contains("category=*") -> {
+                        val p = path.substringAfter("p=", "1").substringBefore('&').toIntOrNull() ?: 1
+                        val items = (1..14).joinToString(",") { i ->
+                            val id = 9000 + p * 100 + i
+                            "{\"id\":\"$id\",\"name\":\"Show $id\",\"category_id\":\"200\",\"cmd\":\"SCMD_$id\"}"
+                        }
+                        MockResponse().setBody("{\"js\":{\"total_items\":49920,\"max_page_items\":14,\"data\":[$items]}}")
+                    }
+                    else -> MockResponse().setBody("{\"js\":{\"data\":[]}}")
+                }
+            }
+        }
+
+        val repo = app.container.repo
+        val db = app.container.db
+        val profile = repo.loginStalker("Huge Portal", baseUrl() + "/c/", "00:1A:79:22:33:44").getOrThrow()
+
+        val state = repo.sync(profile.id, includeEpg = false, skipAuth = true) as SyncState.Done
+        assertEquals("Initial sync must cap VOD pages at 3 (not 12561!)", 3, vodAllPages.get())
+        assertEquals(1, state.live)
+        assertEquals(42, state.movies)
+        assertEquals(42, state.series)
+        // ALL categories must already be persisted even for categories with 0 initial movies/series!
+        assertEquals(3, db.movieDao().categories(profile.id).size)
+        assertEquals(2, db.seriesDao().categories(profile.id).size)
+
+        // Lazy load category 3702 page 1 -> caches 14 items; repeating page 1 must NOT create duplicates!
+        val page1 = repo.fetchAndCacheStalkerPage(profile, "movie", "3702", page = 1)
+        assertEquals(14, page1.rawCount)
+        assertEquals(28, page1.totalItems)
+        assertEquals(56, db.movieDao().count(profile.id))
+        repo.fetchAndCacheStalkerPage(profile, "movie", "3702", page = 1)
+        assertEquals("Repeat lazy fetch must deduplicate rows", 56, db.movieDao().count(profile.id))
+
+        // Re-sync must NOT wipe lazily cached category 3702 movies!
+        repo.sync(profile.id, includeEpg = false, skipAuth = true)
+        assertEquals(56, db.movieDao().count(profile.id))
+
+        // Server-side search finds and caches titles beyond the initial 42 synced movies!
+        val hits = repo.searchAndCacheStalker(profile, "movie", "matrix")
+        assertEquals(1, hits)
+        assertNotNull(db.movieDao().byStreamId(profile.id, "777001"))
+    }
 }
