@@ -851,4 +851,56 @@ class StalkerPortalTest {
         assertEquals(1, hits)
         assertNotNull(db.movieDao().byStreamId(profile.id, "777001"))
     }
+
+    @Test
+    fun syncEpgStreamsGetEpgInfoWithBomFilteringAndAuthRefresh() = runBlocking {
+        val nowSec = System.currentTimeMillis() / 1000L
+        val tk = AtomicInteger(0)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path ?: ""
+                return when {
+                    path.contains("action=handshake") ->
+                        MockResponse().setBody("{\"js\":{\"token\":\"EPGTK_${tk.incrementAndGet()}\"}}")
+                    path.contains("action=get_profile") ->
+                        MockResponse().setBody("{\"js\":{\"status\":0,\"blocked\":0,\"default_timezone\":\"Europe/Amsterdam\"}}")
+                    path.contains("action=get_main_info") -> MockResponse().setBody("{\"js\":{}}")
+                    path.contains("type=itv") && path.contains("action=get_genres") ->
+                        MockResponse().setBody("{\"js\":[{\"id\":\"1\",\"title\":\"NL\"}]}")
+                    path.contains("type=itv") && path.contains("action=get_all_channels") ->
+                        MockResponse().setBody("{\"js\":{\"data\":[{\"id\":\"101\",\"name\":\"NPO 1\",\"tv_genre_id\":\"1\",\"cmd\":\"ffrt http://localhost/ch/101\"}]}}")
+                    path.contains("type=itv") && path.contains("action=get_epg_info") -> {
+                        if (request.getHeader("Authorization") == "Bearer EPGTK_1") {
+                            MockResponse().setBody("Authorization failed.")
+                        } else {
+                            // Includes BOM, negative duration quirk, valid timestamps, and an unmatched channel 999.
+                            MockResponse().setBody(
+                                "\uFEFF{\"js\":{\"data\":{" +
+                                    "\"101\":[{\"id\":\"1\",\"name\":\"NOS Journaal\",\"descr\":\"News\",\"duration\":-600,\"time\":\"2027-01-01 16:00:00\",\"time_to\":\"2027-01-01 16:10:00\",\"start_timestamp\":$nowSec,\"stop_timestamp\":${nowSec + 600}}]," +
+                                    "\"999\":[{\"id\":\"2\",\"name\":\"Ignored\",\"start_timestamp\":$nowSec,\"stop_timestamp\":${nowSec + 600}}]" +
+                                    "}}}"
+                            )
+                        }
+                    }
+                    else -> MockResponse().setBody("{\"js\":{\"data\":[]}}")
+                }
+            }
+        }
+
+        val repo = app.container.repo
+        val db = app.container.db
+        val profile = repo.loginStalker("EPG Test", baseUrl() + "/c/", "00:1A:79:44:55:66").getOrThrow()
+        repo.sync(profile.id, includeEpg = false, skipAuth = true)
+        assertEquals(0, db.epgDao().count(profile.id))
+
+        val inserted = repo.syncEpg(profile)
+        assertEquals(1, inserted)
+        assertEquals(1, db.epgDao().count(profile.id))
+        val items = db.epgDao().forChannel(profile.id, "101", 0L)
+        assertEquals(1, items.size)
+        assertEquals("NOS Journaal", items[0].title)
+        assertEquals("News", items[0].desc)
+        assertEquals(nowSec * 1000L, items[0].startUtc)
+        assertEquals((nowSec + 600L) * 1000L, items[0].endUtc)
+    }
 }

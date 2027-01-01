@@ -1784,10 +1784,15 @@ class ContentRepository(
         val channels = db.liveDao().epgChannelIds(profile.id).toSet()
         if (channels.isEmpty()) return@withContext 0
 
+        val now = System.currentTimeMillis()
+        val from = now - prefs.epgDaysPast * DAY
+        val to = now + prefs.epgDaysFuture * DAY
+
         val url = when {
             prefs.epgUrlOverride.isNotBlank() -> prefs.epgUrlOverride
             profile.epgUrl.isNotBlank() -> profile.epgUrl
             profile.type == "xtream" -> client(profile).epgXmlUrl()
+            profile.type == "stalker" -> ""
             else -> return@withContext 0
         }
 
@@ -1801,9 +1806,50 @@ class ContentRepository(
             moviesCount = moviesCount,
             seriesCount = seriesCount
         )
-        val now = System.currentTimeMillis()
-        val from = now - prefs.epgDaysPast * DAY
-        val to = now + prefs.epgDaysFuture * DAY
+
+        if (profile.type == "stalker" && url.isEmpty()) {
+            var cleared = false
+            var inserted = 0
+            var batch = ArrayList<dev.openstream.tv.data.db.EpgEntity>(2000)
+            val periodHours = (prefs.epgDaysFuture.coerceAtLeast(1) * 24).coerceAtMost(72)
+            try {
+                stalkerClient(profile).streamEpgInfo(
+                    periodHours = periodHours,
+                    allowedChannels = channels,
+                    fromUtc = from,
+                    toUtc = to
+                ) { p ->
+                    if (!cleared) {
+                        kotlinx.coroutines.runBlocking { db.epgDao().clear(profile.id) }
+                        cleared = true
+                    }
+                    batch.add(
+                        dev.openstream.tv.data.db.EpgEntity(
+                            profileId = profile.id,
+                            channelId = p.channelId,
+                            title = p.title,
+                            desc = p.desc,
+                            startUtc = p.startUtc,
+                            endUtc = p.endUtc
+                        )
+                    )
+                    if (batch.size >= 2000) {
+                        val copy = batch
+                        batch = ArrayList(2000)
+                        saveEpgBatch(copy)
+                        inserted += copy.size
+                    }
+                }
+            } catch (e: Exception) {
+                if (inserted == 0 && batch.isEmpty()) throw e
+            }
+            if (batch.isNotEmpty()) {
+                saveEpgBatch(batch)
+                inserted += batch.size
+            }
+            if (inserted > 0) prefs.lastEpgSyncAt = System.currentTimeMillis()
+            return@withContext inserted
+        }
 
         db.epgDao().clear(profile.id)
 

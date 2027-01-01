@@ -5,7 +5,9 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.BufferedInputStream
 import java.io.IOException
+import java.io.InputStreamReader
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
@@ -1357,6 +1359,201 @@ class StalkerClient(
             }
         }
         return out
+    }
+
+    /**
+     * Streams `type=itv&action=get_epg_info` directly through [android.util.JsonReader] so large
+     * payloads (15–50 MB across thousands of channels) parse with O(1) heap usage.
+     */
+    fun streamEpgInfo(
+        periodHours: Int = 12,
+        allowedChannels: Set<String> = emptySet(),
+        fromUtc: Long = 0L,
+        toUtc: Long = Long.MAX_VALUE,
+        onProgram: (XtProgram) -> Unit
+    ): Int {
+        ensureToken()
+        var refreshed = false
+        var attempt = 0
+        while (true) {
+            val extra = mapOf("period" to periodHours.coerceIn(1, 72).toString())
+            val url = buildUrl(resolvedEndpoint, "itv", "get_epg_info", extra)
+            val cookie = "mac=${enc(mac)}; stb_lang=en; timezone=${enc(timezone)}"
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", activeUa)
+                .header("X-User-Agent", "Model: ${modelSpec.model}; Link: Ethernet")
+                .header("Accept", "*/*")
+                .header("Cookie", cookie)
+                .header("Referer", refererFor(resolvedEndpoint))
+                .apply { if (token.isNotBlank()) header("Authorization", "Bearer $token") }
+                .build()
+            try {
+                http.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        val code = resp.code
+                        if ((code == 401 || code == 403) && !refreshed) {
+                            refreshed = true
+                            handshake()
+                            return@use
+                        }
+                        if ((code == 429 || code in 500..504) && attempt < 2) {
+                            if (retryDelayMs > 0L) Thread.sleep(retryDelayMs * (attempt + 1))
+                            attempt++
+                            return@use
+                        }
+                        throw StalkerException("HTTP $code", code)
+                    }
+                    val bodyStream = resp.body?.byteStream() ?: throw StalkerException("Empty server response")
+                    val bis = BufferedInputStream(bodyStream, 64 * 1024)
+                    bis.mark(256)
+                    val peekBuf = ByteArray(160)
+                    val peekRead = bis.read(peekBuf)
+                    if (peekRead <= 0) throw StalkerException("Empty server response")
+                    val peekStr = stripBom(String(peekBuf, 0, peekRead, StandardCharsets.UTF_8))
+                    if (isAuthFailure(peekStr)) {
+                        if (!refreshed) {
+                            refreshed = true
+                            handshake()
+                            return@use
+                        }
+                        throw StalkerException("Authorization failed", 401)
+                    }
+                    bis.reset()
+                    // Skip UTF-8 BOM if present so JsonReader starts cleanly at '{'.
+                    bis.mark(4)
+                    val b0 = bis.read()
+                    val b1 = bis.read()
+                    val b2 = bis.read()
+                    if (!(b0 == 0xEF && b1 == 0xBB && b2 == 0xBF)) bis.reset()
+
+                    return parseEpgInfoStream(bis, allowedChannels, fromUtc, toUtc, onProgram)
+                }
+            } catch (e: StalkerException) {
+                throw e
+            } catch (e: IOException) {
+                if (attempt < 2) {
+                    if (retryDelayMs > 0L) Thread.sleep(retryDelayMs * (attempt + 1))
+                    attempt++
+                    continue
+                }
+                throw e
+            }
+        }
+    }
+
+    private fun parseEpgInfoStream(
+        input: BufferedInputStream,
+        allowedChannels: Set<String>,
+        fromUtc: Long,
+        toUtc: Long,
+        onProgram: (XtProgram) -> Unit
+    ): Int {
+        var count = 0
+        val reader = android.util.JsonReader(InputStreamReader(input, StandardCharsets.UTF_8))
+        reader.isLenient = true
+        reader.use { r ->
+            if (r.peek() != android.util.JsonToken.BEGIN_OBJECT) return 0
+            r.beginObject()
+            while (r.hasNext()) {
+                if (r.nextName() != "js") {
+                    r.skipValue()
+                    continue
+                }
+                if (r.peek() != android.util.JsonToken.BEGIN_OBJECT) {
+                    r.skipValue()
+                    continue
+                }
+                r.beginObject()
+                while (r.hasNext()) {
+                    if (r.nextName() != "data") {
+                        r.skipValue()
+                        continue
+                    }
+                    if (r.peek() != android.util.JsonToken.BEGIN_OBJECT) {
+                        r.skipValue()
+                        continue
+                    }
+                    r.beginObject()
+                    while (r.hasNext()) {
+                        val chId = r.nextName()
+                        if ((allowedChannels.isNotEmpty() && chId !in allowedChannels) ||
+                            r.peek() != android.util.JsonToken.BEGIN_ARRAY
+                        ) {
+                            r.skipValue()
+                            continue
+                        }
+                        r.beginArray()
+                        while (r.hasNext()) {
+                            if (r.peek() != android.util.JsonToken.BEGIN_OBJECT) {
+                                r.skipValue()
+                                continue
+                            }
+                            var title = ""
+                            var desc = ""
+                            var startRaw = ""
+                            var endRaw = ""
+                            var startTs = ""
+                            var endTs = ""
+                            r.beginObject()
+                            while (r.hasNext()) {
+                                when (r.nextName()) {
+                                    "name", "title" -> {
+                                        val v = readScalarAsString(r)
+                                        if (title.isBlank()) title = v
+                                    }
+                                    "descr", "description" -> {
+                                        val v = readScalarAsString(r)
+                                        if (desc.isBlank()) desc = v
+                                    }
+                                    "start_timestamp" -> startTs = readScalarAsString(r)
+                                    "stop_timestamp" -> endTs = readScalarAsString(r)
+                                    "time" -> startRaw = readScalarAsString(r)
+                                    "time_to" -> endRaw = readScalarAsString(r)
+                                    else -> r.skipValue()
+                                }
+                            }
+                            r.endObject()
+                            if (title.isBlank()) continue
+                            val startMs = parseEpgTimestampMs(startTs.ifBlank { startRaw })
+                            if (startMs <= 0L) continue
+                            val parsedEnd = parseEpgTimestampMs(endTs.ifBlank { endRaw })
+                            val endMs = if (parsedEnd > startMs) parsedEnd else startMs + 3_600_000L
+                            if (endMs > fromUtc && startMs < toUtc) {
+                                onProgram(
+                                    XtProgram(
+                                        title = title,
+                                        desc = desc,
+                                        startUtc = startMs,
+                                        endUtc = endMs,
+                                        channelId = chId
+                                    )
+                                )
+                                count++
+                            }
+                        }
+                        r.endArray()
+                    }
+                    r.endObject()
+                }
+                r.endObject()
+            }
+            r.endObject()
+        }
+        return count
+    }
+
+    private fun readScalarAsString(r: android.util.JsonReader): String = when (r.peek()) {
+        android.util.JsonToken.NULL -> {
+            r.nextNull()
+            ""
+        }
+        android.util.JsonToken.BOOLEAN -> r.nextBoolean().toString()
+        android.util.JsonToken.NUMBER, android.util.JsonToken.STRING -> r.nextString()
+        else -> {
+            r.skipValue()
+            ""
+        }
     }
 
     // -----------------------------------------------------------------------
