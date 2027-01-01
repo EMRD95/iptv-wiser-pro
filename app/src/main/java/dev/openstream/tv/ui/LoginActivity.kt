@@ -11,6 +11,7 @@ import android.view.inputmethod.EditorInfo
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
@@ -22,6 +23,7 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import dev.openstream.tv.R
 import dev.openstream.tv.container
 import dev.openstream.tv.data.api.StalkerClient
+import dev.openstream.tv.data.api.StalkerConfig
 import dev.openstream.tv.data.api.StalkerException
 import dev.openstream.tv.data.api.XtreamException
 import dev.openstream.tv.data.db.ProfileEntity
@@ -43,6 +45,7 @@ class LoginActivity : AppCompatActivity() {
 
     companion object {
         const val EXTRA_ADD_ONLY = "add_only"
+        const val EXTRA_EDIT_PROFILE_ID = "edit_profile_id"
     }
 
     private lateinit var b: ActivityLoginBinding
@@ -56,7 +59,15 @@ class LoginActivity : AppCompatActivity() {
     private var profileAdapter: ProfileAdapter? = null
     private var tabsAdapter: ChipAdapter? = null
     private var profiles: List<ProfileEntity> = emptyList()
+    private var editingProfile: ProfileEntity? = null
+    private var launchedForEdit = false
     private var selectedStbModel: String = "MAG250"
+
+    private val editBackCallback = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() {
+            exitEditMode(returnToProfilesTab = true)
+        }
+    }
     private var sliderJob: Job? = null
     private var localServer: LocalSetupServer? = null
     private var localDialog: AlertDialog? = null
@@ -77,11 +88,14 @@ class LoginActivity : AppCompatActivity() {
         setContentView(b.root)
         applyEdgeToEdgeInsets(b.root, includeIme = true)
 
-        if (!intent.getBooleanExtra(EXTRA_ADD_ONLY, false) && prefs.activeProfileId != 0L) {
+        val editProfileId = intent.getLongExtra(EXTRA_EDIT_PROFILE_ID, 0L)
+        launchedForEdit = editProfileId > 0L
+        if (!launchedForEdit && !intent.getBooleanExtra(EXTRA_ADD_ONLY, false) && prefs.activeProfileId != 0L) {
             startActivity(MainActivity.intent(this))
             finish()
             return
         }
+        onBackPressedDispatcher.addCallback(this, editBackCallback)
 
         setupSlider()
 
@@ -147,13 +161,23 @@ class LoginActivity : AppCompatActivity() {
             emptyList(),
             prefs.activeProfileId,
             onClick = { p -> activate(p) },
-            onLongClick = { p -> confirmDelete(p) }
+            onLongClick = { p -> showProfileActions(p) }
         )
         b.profilesList.layoutManager = LinearLayoutManager(this)
         b.profilesList.adapter = profileAdapter
 
         selectTab(0)
         loadProfiles()
+        if (launchedForEdit) {
+            lifecycleScope.launch {
+                val p = withContext(Dispatchers.IO) { repo.db.profileDao().byId(editProfileId) }
+                if (p == null) {
+                    finish()
+                } else {
+                    enterEditMode(p)
+                }
+            }
+        }
     }
 
     private fun setupSlider() {
@@ -369,18 +393,80 @@ class LoginActivity : AppCompatActivity() {
 
     private fun selectTab(index: Int) {
         tab = index
+        val isEditing = editingProfile != null
         tabsAdapter?.setSelected(index)
         b.groupXtream.visibility = if (index == 0) View.VISIBLE else View.GONE
         b.groupM3uUrl.visibility = if (index == 1) View.VISIBLE else View.GONE
         b.groupM3uFile.visibility = if (index == 2) View.VISIBLE else View.GONE
         b.groupStalker.visibility = if (index == 3) View.VISIBLE else View.GONE
         b.groupProfiles.visibility = if (index == 4) View.VISIBLE else View.GONE
+        b.tabs.visibility = if (isEditing) View.GONE else View.VISIBLE
         b.submitBtn.visibility = if (index == 4) View.GONE else View.VISIBLE
-        b.listPlaylistsBtn.visibility = if (index == 4) View.GONE else View.VISIBLE
+        b.listPlaylistsBtn.visibility = if (isEditing || index == 4) View.GONE else View.VISIBLE
+        b.btnSendFromPhone.visibility = if (isEditing) View.GONE else View.VISIBLE
+        b.demoBtn.visibility = if (isEditing) View.GONE else View.VISIBLE
         b.errorText.visibility = View.GONE
-        when (index) {
-            0, 1, 3 -> b.submitBtn.text = getString(R.string.action_add_playlist)
-            2 -> b.submitBtn.text = getString(R.string.action_import_file)
+        if (isEditing) {
+            b.submitBtn.text = getString(R.string.save)
+        } else {
+            when (index) {
+                0, 1, 3 -> b.submitBtn.text = getString(R.string.action_add_playlist)
+                2 -> b.submitBtn.text = getString(R.string.action_import_file)
+            }
+        }
+    }
+
+    private fun enterEditMode(p: ProfileEntity) {
+        editingProfile = p
+        fileText = null
+        fileName = ""
+        editBackCallback.isEnabled = !launchedForEdit
+        when {
+            p.type == "xtream" -> {
+                b.xtreamName.setText(p.name)
+                b.xtreamServer.setText(p.serverUrl)
+                b.xtreamUser.setText(p.username)
+                b.xtreamPass.setText(p.password)
+                selectTab(0)
+            }
+            p.type == "stalker" -> {
+                val cfg = StalkerConfig.fromJson(p.password)
+                b.stalkerName.setText(p.name)
+                b.stalkerUrl.setText(p.serverUrl)
+                b.stalkerMac.setText(p.username)
+                b.stalkerSn.setText(cfg.serialNumber)
+                b.stalkerDeviceId.setText(cfg.deviceId)
+                b.stalkerDeviceId2.setText(cfg.deviceId2)
+                b.stalkerSignature.setText(cfg.signature)
+                selectedStbModel = StalkerClient.modelSpecFor(cfg.stbModel).model
+                b.stalkerStbModelBtn.text = "${getString(R.string.field_stalker_stb_model)}: $selectedStbModel"
+                b.stalkerLogin.setText(cfg.login)
+                b.stalkerPassword.setText(cfg.password)
+                selectTab(3)
+            }
+            p.m3uUrl.startsWith("http://", ignoreCase = true) || p.m3uUrl.startsWith("https://", ignoreCase = true) -> {
+                b.m3uName.setText(p.name)
+                b.m3uUrl.setText(p.m3uUrl)
+                b.m3uEpg.setText(p.epgUrl)
+                selectTab(1)
+            }
+            else -> {
+                b.fileName.setText(p.name)
+                val label = p.m3uUrl.removePrefix("file:").ifBlank { p.name }
+                b.fileChosen.text = getString(R.string.profile_file_keep_current, label)
+                selectTab(2)
+            }
+        }
+    }
+
+    private fun exitEditMode(returnToProfilesTab: Boolean) {
+        editingProfile = null
+        editBackCallback.isEnabled = false
+        fileText = null
+        fileName = ""
+        if (returnToProfilesTab) {
+            selectTab(4)
+            loadProfiles()
         }
     }
 
@@ -415,12 +501,20 @@ class LoginActivity : AppCompatActivity() {
             showError(getString(R.string.login_missing_fields))
             return
         }
+        val editing = editingProfile
         setBusy(true)
         lifecycleScope.launch {
-            val res = repo.loginXtream(name, server, user, pass)
-            setBusy(false)
-            res.onSuccess { p -> onProfileReady(p, skipAuth = p.type == "xtream") }
-                .onFailure { e -> showError(errorMessage(e)) }
+            if (editing != null) {
+                val res = repo.updateXtream(editing.id, name, server, user, pass)
+                setBusy(false)
+                res.onSuccess { r -> onProfileUpdated(r.profile, r.needsSync, skipAuth = true) }
+                    .onFailure { e -> showError(errorMessage(e)) }
+            } else {
+                val res = repo.loginXtream(name, server, user, pass)
+                setBusy(false)
+                res.onSuccess { p -> onProfileReady(p, skipAuth = p.type == "xtream") }
+                    .onFailure { e -> showError(errorMessage(e)) }
+            }
         }
     }
 
@@ -432,28 +526,49 @@ class LoginActivity : AppCompatActivity() {
             showError(getString(R.string.login_missing_fields))
             return
         }
+        val editing = editingProfile
         setBusy(true)
         lifecycleScope.launch {
-            val res = repo.importM3uUrl(name, url, epg)
-            setBusy(false)
-            res.onSuccess { p -> onProfileReady(p) }
-                .onFailure { e -> showError(errorMessage(e)) }
+            if (editing != null) {
+                val res = repo.updateM3uUrl(editing.id, name, url, epg)
+                setBusy(false)
+                res.onSuccess { r -> onProfileUpdated(r.profile, r.needsSync) }
+                    .onFailure { e -> showError(errorMessage(e)) }
+            } else {
+                val res = repo.importM3uUrl(name, url, epg)
+                setBusy(false)
+                res.onSuccess { p -> onProfileReady(p) }
+                    .onFailure { e -> showError(errorMessage(e)) }
+            }
         }
     }
 
     private fun submitM3uFile() {
+        val editing = editingProfile
         val text = fileText
-        if (text.isNullOrBlank()) {
+        if (editing == null && text.isNullOrBlank()) {
             showError(getString(R.string.login_missing_fields))
             return
         }
         val name = b.fileName.text.toString().trim().ifBlank { fileName }
         setBusy(true)
         lifecycleScope.launch {
-            val res = repo.importM3uText(name, text, "file:$fileName")
-            setBusy(false)
-            res.onSuccess { p -> onProfileReady(p) }
-                .onFailure { e -> showError(errorMessage(e)) }
+            if (editing != null) {
+                val res = repo.updateM3uFile(
+                    profileId = editing.id,
+                    name = name,
+                    content = text?.takeIf { it.isNotBlank() },
+                    sourceLabel = if (fileName.isNotBlank()) "file:$fileName" else null
+                )
+                setBusy(false)
+                res.onSuccess { r -> onProfileUpdated(r.profile, r.needsSync) }
+                    .onFailure { e -> showError(errorMessage(e)) }
+            } else {
+                val res = repo.importM3uText(name, text!!, "file:$fileName")
+                setBusy(false)
+                res.onSuccess { p -> onProfileReady(p) }
+                    .onFailure { e -> showError(errorMessage(e)) }
+            }
         }
     }
 
@@ -477,23 +592,43 @@ class LoginActivity : AppCompatActivity() {
             return
         }
         b.stalkerMac.setText(normalizedMac)
+        val editing = editingProfile
         setBusy(true)
         lifecycleScope.launch {
-            val res = repo.loginStalker(
-                name = name,
-                portalUrl = url,
-                macAddress = normalizedMac,
-                serialNumber = sn,
-                deviceId = deviceId,
-                deviceId2 = deviceId2,
-                signature = signature,
-                stbModel = selectedStbModel,
-                portalLogin = portalLogin,
-                portalPassword = portalPassword
-            )
-            setBusy(false)
-            res.onSuccess { p -> onProfileReady(p, skipAuth = true) }
-                .onFailure { e -> showError(errorMessage(e)) }
+            if (editing != null) {
+                val res = repo.updateStalker(
+                    profileId = editing.id,
+                    name = name,
+                    portalUrl = url,
+                    macAddress = normalizedMac,
+                    serialNumber = sn,
+                    deviceId = deviceId,
+                    deviceId2 = deviceId2,
+                    signature = signature,
+                    stbModel = selectedStbModel,
+                    portalLogin = portalLogin,
+                    portalPassword = portalPassword
+                )
+                setBusy(false)
+                res.onSuccess { r -> onProfileUpdated(r.profile, r.needsSync, skipAuth = true) }
+                    .onFailure { e -> showError(errorMessage(e)) }
+            } else {
+                val res = repo.loginStalker(
+                    name = name,
+                    portalUrl = url,
+                    macAddress = normalizedMac,
+                    serialNumber = sn,
+                    deviceId = deviceId,
+                    deviceId2 = deviceId2,
+                    signature = signature,
+                    stbModel = selectedStbModel,
+                    portalLogin = portalLogin,
+                    portalPassword = portalPassword
+                )
+                setBusy(false)
+                res.onSuccess { p -> onProfileReady(p, skipAuth = true) }
+                    .onFailure { e -> showError(errorMessage(e)) }
+            }
         }
     }
 
@@ -531,6 +666,31 @@ class LoginActivity : AppCompatActivity() {
             startActivity(MainActivity.intent(this@LoginActivity))
             finish()
         }
+    }
+
+    private fun onProfileUpdated(p: ProfileEntity, needsSync: Boolean, skipAuth: Boolean = false) {
+        Toast.makeText(this, R.string.profile_updated, Toast.LENGTH_SHORT).show()
+        if (needsSync && prefs.activeProfileId == p.id) {
+            startActivity(MainActivity.intent(this, MainActivity.TAB_HOME, sync = true, skipAuth = skipAuth))
+            finish()
+        } else if (launchedForEdit) {
+            finish()
+        } else {
+            exitEditMode(returnToProfilesTab = true)
+        }
+    }
+
+    private fun showProfileActions(p: ProfileEntity) {
+        val actions = arrayOf(getString(R.string.edit), getString(R.string.delete))
+        MaterialAlertDialogBuilder(this)
+            .setTitle(p.name)
+            .setItems(actions) { _, which ->
+                when (which) {
+                    0 -> enterEditMode(p)
+                    1 -> confirmDelete(p)
+                }
+            }
+            .show()
     }
 
     private fun confirmDelete(p: ProfileEntity) {

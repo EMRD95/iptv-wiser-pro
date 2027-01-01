@@ -284,6 +284,9 @@ interface ProfileDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(profile: ProfileEntity): Long
 
+    @androidx.room.Update
+    suspend fun update(profile: ProfileEntity)
+
     @Query("UPDATE profiles SET status = :status, expDate = :expDate, isTrial = :trial, activeCons = :activeCons, maxConnections = :maxConnections, allowedFormats = :formats, serverTimezone = :timezone, username = :username, password = :password, serverUrl = :serverUrl WHERE id = :id")
     suspend fun updateAccount(id: Long, status: String, expDate: Long, trial: Boolean, activeCons: String, maxConnections: String, formats: String, timezone: String, username: String, password: String, serverUrl: String)
 
