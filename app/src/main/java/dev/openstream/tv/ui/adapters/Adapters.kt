@@ -908,7 +908,11 @@ class ProfileAdapter(
         val b = holder.binding
         val ctx = b.root.context
         b.profileTitle.text = p.name
-        b.profileMeta.text = if (p.type == "xtream") "Xtream Codes · ${p.serverUrl}" else "M3U playlist"
+        b.profileMeta.text = when (p.type) {
+            "xtream" -> "Xtream Codes · ${p.serverUrl}"
+            "stalker" -> "MAG / Stalker · ${p.serverUrl}"
+            else -> "M3U playlist"
+        }
         b.profileBadge.visibility = if (p.id == activeId) View.VISIBLE else View.GONE
         b.profileRoot.isSelected = p.id == activeId
         if (p.type == "xtream") {
@@ -921,6 +925,14 @@ class ProfileAdapter(
                 append("${ctx.getString(R.string.account_expiry_label)}: $expiry\n")
                 append("${ctx.getString(R.string.account_is_trial)}: $trial  ·  ")
                 append("${ctx.getString(R.string.account_connections_active)}: ${p.activeCons.ifBlank { "0" }} / ${p.maxConnections.ifBlank { "?" }}")
+            }
+        } else if (p.type == "stalker") {
+            val exp = Format.epochSecondsToMillis(p.expDate)
+            val expiry = if (exp > 0) Format.dateOnly(exp) else ctx.getString(R.string.account_unknown)
+            b.profileAccount.text = buildString {
+                append("MAC: ${p.username}\n")
+                append("${ctx.getString(R.string.account_status)}: ${p.status.ifBlank { "?" }}  ·  ")
+                append("${ctx.getString(R.string.account_expiry_label)}: $expiry")
             }
         } else {
             b.profileAccount.text = if (p.lastSyncAt > 0) ctx.getString(R.string.home_last_sync, Format.dateShort(p.lastSyncAt)) else "Not synced yet"

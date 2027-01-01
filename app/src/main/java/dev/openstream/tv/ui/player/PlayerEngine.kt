@@ -44,6 +44,12 @@ data class TrackOption(
     val codec: String = ""
 )
 
+data class ExternalSubtitle(
+    val url: String,
+    val language: String = "",
+    val label: String = ""
+)
+
 interface PlayerEngine {
     interface Callback {
         fun onReady()
@@ -69,6 +75,7 @@ interface PlayerEngine {
         drmKey: String = "",
         manifestType: String = ""
     )
+    fun setExternalSubtitles(subtitles: List<ExternalSubtitle>) {}
     fun play()
     fun pause()
     fun isPlaying(): Boolean
@@ -315,6 +322,21 @@ class ExoEngine(private val playerView: PlayerView, private val context: Context
     private var lastDrmType: String = ""
     private var lastDrmKey: String = ""
     private var lastManifestType: String = ""
+    private var pendingExternalSubtitles: List<ExternalSubtitle> = emptyList()
+
+    override fun setExternalSubtitles(subtitles: List<ExternalSubtitle>) {
+        pendingExternalSubtitles = subtitles
+    }
+
+    private fun subtitleMimeType(url: String): String {
+        val path = url.substringBefore('?').substringBefore('#').lowercase()
+        return when {
+            path.endsWith(".vtt") -> MimeTypes.TEXT_VTT
+            path.endsWith(".ass") || path.endsWith(".ssa") -> MimeTypes.TEXT_SSA
+            path.endsWith(".ttml") || path.endsWith(".xml") -> MimeTypes.APPLICATION_TTML
+            else -> MimeTypes.APPLICATION_SUBRIP
+        }
+    }
 
     private fun buildMediaItem(
         url: String,
@@ -349,6 +371,19 @@ class ExoEngine(private val playerView: PlayerView, private val context: Context
                     .build()
                 builder.setDrmConfiguration(drmCfg)
             }
+        }
+        if (pendingExternalSubtitles.isNotEmpty()) {
+            val configs = pendingExternalSubtitles.mapNotNull { sub ->
+                val uri = runCatching { Uri.parse(sub.url) }.getOrNull() ?: return@mapNotNull null
+                MediaItem.SubtitleConfiguration.Builder(uri)
+                    .setMimeType(subtitleMimeType(sub.url))
+                    .apply {
+                        if (sub.language.isNotBlank()) setLanguage(sub.language)
+                        if (sub.label.isNotBlank()) setLabel(sub.label)
+                    }
+                    .build()
+            }
+            if (configs.isNotEmpty()) builder.setSubtitleConfigurations(configs)
         }
         return builder.build()
     }

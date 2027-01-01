@@ -315,6 +315,129 @@
                     android:textSize="12sp" />
             </LinearLayout>
 
+            <!-- MAG / Stalker Portal -->
+            <LinearLayout
+                android:id="@+id/groupStalker"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="14dp"
+                android:orientation="vertical"
+                android:visibility="gone">
+
+                <EditText
+                    android:id="@+id/stalkerName"
+                    style="@style/Widget.OpenStream.Input"
+                    android:layout_width="match_parent"
+                    android:layout_height="46dp"
+                    android:hint="@string/field_name"
+                    android:imeOptions="actionNext"
+                    android:inputType="text"
+                    android:singleLine="true" />
+
+                <EditText
+                    android:id="@+id/stalkerUrl"
+                    style="@style/Widget.OpenStream.Input"
+                    android:layout_width="match_parent"
+                    android:layout_height="46dp"
+                    android:layout_marginTop="10dp"
+                    android:hint="@string/field_portal_url"
+                    android:imeOptions="actionNext"
+                    android:inputType="textUri"
+                    android:singleLine="true" />
+
+                <EditText
+                    android:id="@+id/stalkerMac"
+                    style="@style/Widget.OpenStream.Input"
+                    android:layout_width="match_parent"
+                    android:layout_height="46dp"
+                    android:layout_marginTop="10dp"
+                    android:hint="@string/field_mac"
+                    android:imeOptions="actionNext"
+                    android:inputType="textNoSuggestions|textCapCharacters"
+                    android:singleLine="true" />
+
+                <EditText
+                    android:id="@+id/stalkerSn"
+                    style="@style/Widget.OpenStream.Input"
+                    android:layout_width="match_parent"
+                    android:layout_height="46dp"
+                    android:layout_marginTop="10dp"
+                    android:hint="@string/field_stalker_sn"
+                    android:imeOptions="actionNext"
+                    android:inputType="textNoSuggestions"
+                    android:singleLine="true" />
+
+                <EditText
+                    android:id="@+id/stalkerDeviceId"
+                    style="@style/Widget.OpenStream.Input"
+                    android:layout_width="match_parent"
+                    android:layout_height="46dp"
+                    android:layout_marginTop="10dp"
+                    android:hint="@string/field_stalker_device_id"
+                    android:imeOptions="actionNext"
+                    android:inputType="textNoSuggestions"
+                    android:singleLine="true" />
+
+                <EditText
+                    android:id="@+id/stalkerDeviceId2"
+                    style="@style/Widget.OpenStream.Input"
+                    android:layout_width="match_parent"
+                    android:layout_height="46dp"
+                    android:layout_marginTop="10dp"
+                    android:hint="@string/field_stalker_device_id2"
+                    android:imeOptions="actionNext"
+                    android:inputType="textNoSuggestions"
+                    android:singleLine="true" />
+
+                <EditText
+                    android:id="@+id/stalkerSignature"
+                    style="@style/Widget.OpenStream.Input"
+                    android:layout_width="match_parent"
+                    android:layout_height="46dp"
+                    android:layout_marginTop="10dp"
+                    android:hint="@string/field_stalker_signature"
+                    android:imeOptions="actionNext"
+                    android:inputType="textNoSuggestions"
+                    android:singleLine="true" />
+
+                <TextView
+                    android:id="@+id/stalkerStbModelBtn"
+                    android:layout_width="match_parent"
+                    android:layout_height="46dp"
+                    android:layout_marginTop="10dp"
+                    android:background="@drawable/selector_login_field"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center_vertical"
+                    android:paddingStart="12dp"
+                    android:paddingEnd="12dp"
+                    android:text="STB: MAG250"
+                    android:textColor="@color/white"
+                    android:textSize="14sp" />
+
+                <EditText
+                    android:id="@+id/stalkerLogin"
+                    style="@style/Widget.OpenStream.Input"
+                    android:layout_width="match_parent"
+                    android:layout_height="46dp"
+                    android:layout_marginTop="10dp"
+                    android:hint="@string/field_stalker_login"
+                    android:imeOptions="actionNext"
+                    android:inputType="textNoSuggestions"
+                    android:singleLine="true" />
+
+                <EditText
+                    android:id="@+id/stalkerPassword"
+                    style="@style/Widget.OpenStream.Input"
+                    android:layout_width="match_parent"
+                    android:layout_height="46dp"
+                    android:layout_marginTop="10dp"
+                    android:hint="@string/field_stalker_password"
+                    android:imeOptions="actionDone"
+                    android:inputType="textPassword"
+                    android:singleLine="true" />
+            </LinearLayout>
+
             <!-- Profiles -->
             <LinearLayout
                 android:id="@+id/groupProfiles"

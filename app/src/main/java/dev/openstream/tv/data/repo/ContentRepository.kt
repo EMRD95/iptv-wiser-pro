@@ -4,6 +4,9 @@ import android.content.Context
 import androidx.room.withTransaction
 import dev.openstream.tv.data.api.AccountInfo
 import dev.openstream.tv.data.api.M3uParser
+import dev.openstream.tv.data.api.StalkerClient
+import dev.openstream.tv.data.api.StalkerConfig
+import dev.openstream.tv.data.api.StalkerException
 import dev.openstream.tv.data.api.XmltvParser
 import dev.openstream.tv.data.db.AppDatabase
 import dev.openstream.tv.data.db.EpisodeEntity
@@ -78,6 +81,8 @@ class ContentRepository(
     // Profile helpers
     // -----------------------------------------------------------------------
 
+    private val stalkerClients = java.util.concurrent.ConcurrentHashMap<Long, StalkerClient>()
+
     fun client(profile: ProfileEntity): XtreamClient =
         XtreamClient(
             profile.serverUrl,
@@ -86,6 +91,29 @@ class ContentRepository(
             uaFor(profile),
             cacheDir = File(context.cacheDir, "xtream_sync")
         ).withAllowedFormats(profile.allowedFormats)
+
+    fun stalkerClient(profile: ProfileEntity): StalkerClient =
+        stalkerClients.computeIfAbsent(profile.id) {
+            StalkerClient(
+                portalUrl = profile.serverUrl,
+                macAddress = profile.username,
+                config = StalkerConfig.fromJson(profile.password),
+                userAgent = profile.userAgent.ifBlank { prefs.userAgent.ifBlank { StalkerClient.DEFAULT_USER_AGENT } }
+            )
+        }
+
+    fun clearStalkerClient(profileId: Long) {
+        stalkerClients.remove(profileId)
+    }
+
+    fun stalkerStreamHeaders(profile: ProfileEntity): Map<String, String> =
+        if (profile.type == "stalker") stalkerClient(profile).streamHeaders() else emptyMap()
+
+    suspend fun sendStalkerWatchdog(profile: ProfileEntity, isLive: Boolean) = withContext(Dispatchers.IO) {
+        if (profile.type == "stalker") {
+            stalkerClient(profile).sendWatchdog(isLive)
+        }
+    }
 
     private fun uaFor(profile: ProfileEntity): String =
         profile.userAgent.ifBlank { prefs.userAgent.ifBlank { XtreamClient.DEFAULT_USER_AGENT } }
@@ -113,6 +141,7 @@ class ContentRepository(
         if (p?.type == "m3u") {
             File(m3uDir, "profile_$profileId.m3u").delete()
         }
+        stalkerClients.remove(profileId)
         if (activeProfileId.value == profileId) {
             val next = db.profileDao().all().firstOrNull()
             setActiveProfile(next?.id ?: 0L)
@@ -158,6 +187,69 @@ class ContentRepository(
                     userAgent = savedUa
                 )
             )
+            val profile = db.profileDao().byId(id)
+            Result.success(profile ?: error("insert failed"))
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun loginStalker(
+        name: String,
+        portalUrl: String,
+        macAddress: String,
+        serialNumber: String = "",
+        deviceId: String = "",
+        deviceId2: String = "",
+        signature: String = "",
+        stbModel: String = "MAG250",
+        portalLogin: String = "",
+        portalPassword: String = ""
+    ): Result<ProfileEntity> = withContext(Dispatchers.IO) {
+        try {
+            val cleanUrl = StalkerClient.normalizePortalUrl(portalUrl)
+            val cleanMac = StalkerClient.normalizeMac(macAddress)
+                ?: return@withContext Result.failure(IllegalArgumentException("invalid_mac"))
+            if (cleanUrl.isEmpty()) {
+                return@withContext Result.failure(IllegalArgumentException("missing_fields"))
+            }
+            val modelSpec = StalkerClient.modelSpecFor(stbModel)
+            val cfg = StalkerConfig(
+                serialNumber = serialNumber.trim(),
+                deviceId = deviceId.trim(),
+                deviceId2 = deviceId2.trim(),
+                signature = signature.trim(),
+                stbModel = modelSpec.model,
+                login = portalLogin.trim(),
+                password = portalPassword
+            )
+            val configuredUa = prefs.userAgent.trim()
+            val c = StalkerClient(
+                portalUrl = cleanUrl,
+                macAddress = cleanMac,
+                config = cfg,
+                userAgent = configuredUa.ifBlank { modelSpec.userAgent }
+            )
+            val info = c.login()
+            val savedUa = if (configuredUa.isNotBlank()) configuredUa else info.userAgent
+            val displayName = name.trim().ifBlank { hostOf(info.serverUrl.ifBlank { cleanUrl }) }
+            val id = db.profileDao().insert(
+                ProfileEntity(
+                    name = displayName,
+                    type = "stalker",
+                    serverUrl = info.serverUrl.ifBlank { cleanUrl },
+                    username = cleanMac,
+                    password = info.password,
+                    epgUrl = "",
+                    status = info.status,
+                    expDate = info.expDate,
+                    isTrial = false,
+                    allowedFormats = info.allowedFormats,
+                    serverTimezone = info.timezone,
+                    userAgent = savedUa
+                )
+            )
+            stalkerClients[id] = c
             val profile = db.profileDao().byId(id)
             Result.success(profile ?: error("insert failed"))
         } catch (e: Exception) {
@@ -241,6 +333,23 @@ class ContentRepository(
     suspend fun refreshAccount(profileId: Long): Result<AccountInfo> = withContext(Dispatchers.IO) {
         try {
             val p = db.profileDao().byId(profileId) ?: return@withContext Result.failure(IllegalStateException("no_profile"))
+            if (p.type == "stalker") {
+                val info = stalkerClient(p).login()
+                db.profileDao().updateAccount(
+                    id = p.id,
+                    status = info.status,
+                    expDate = info.expDate,
+                    trial = false,
+                    activeCons = info.activeCons,
+                    maxConnections = info.maxConnections,
+                    formats = info.allowedFormats,
+                    timezone = info.timezone,
+                    username = p.username,
+                    password = info.password,
+                    serverUrl = info.serverUrl.ifBlank { p.serverUrl }
+                )
+                return@withContext Result.success(info)
+            }
             if (p.type != "xtream") {
                 return@withContext Result.success(AccountInfo(status = "Active", username = p.username, serverUrl = p.serverUrl))
             }
@@ -276,7 +385,11 @@ class ContentRepository(
         }
         _syncState.value = SyncState.Running("Connecting")
         try {
-            val result = if (profile.type == "xtream") syncXtream(profile, skipAuth) else syncM3u(profile)
+            val result = when (profile.type) {
+                "xtream" -> syncXtream(profile, skipAuth)
+                "stalker" -> syncStalker(profile, skipAuth)
+                else -> syncM3u(profile)
+            }
             var epgCount = 0
             if (includeEpg) {
                 epgCount = try {
@@ -295,6 +408,430 @@ class ContentRepository(
             val failed = SyncState.Failed(e.message ?: "Sync failed")
             _syncState.value = failed
             failed
+        }
+    }
+
+    private suspend fun syncStalker(profile: ProfileEntity, skipAuth: Boolean = false): Triple<Int, Int, Int> {
+        val c = stalkerClient(profile)
+        if (!skipAuth) {
+            _syncState.value = SyncState.Running("Account")
+            val info = c.login()
+            db.profileDao().updateAccount(
+                profile.id, info.status, info.expDate, false, "", "",
+                info.allowedFormats, info.timezone, profile.username, info.password,
+                info.serverUrl.ifBlank { profile.serverUrl }
+            )
+        }
+
+        // Live channels
+        _syncState.value = SyncState.Running("Live categories", step = "live")
+        val liveCats = runCatching { c.liveCategories() }.getOrDefault(emptyList())
+        val liveCatRestricted = liveCats.associate { it.id to (it.censored || isAdultName(it.name)) }
+        _syncState.value = SyncState.Running("Live channels", step = "live")
+        val liveList = c.liveStreams(liveCats, onProgress = { cur, tot ->
+            _syncState.value = SyncState.Running("Live channels", current = cur, total = tot, step = "live", liveCount = cur)
+        })
+        val liveEntities = liveList.mapIndexed { idx, s ->
+            LiveStreamEntity(
+                profileId = profile.id,
+                streamId = s.streamId,
+                name = s.name,
+                icon = s.icon,
+                epgChannelId = s.streamId,
+                categoryId = s.categoryId,
+                num = if (s.num > 0) s.num else idx + 1,
+                tvArchive = s.tvArchive,
+                tvArchiveDuration = s.tvArchiveDuration,
+                url = s.cmd,
+                isAdult = s.isAdult || (liveCatRestricted[s.categoryId] == true) || isAdultName(s.name),
+                position = idx
+            )
+        }
+        db.withTransaction {
+            val prevPrefs = db.liveDao().categories(profile.id).associateBy { it.categoryId }
+            val catEntities = liveCats.mapIndexed { i, cat ->
+                val prev = prevPrefs[cat.id]
+                LiveCategoryEntity(
+                    profileId = profile.id,
+                    categoryId = cat.id,
+                    name = cat.name,
+                    position = prev?.position ?: i,
+                    hidden = prev?.hidden ?: false,
+                    restricted = cat.censored || isAdultName(cat.name)
+                )
+            }
+            db.liveDao().clearStreams(profile.id)
+            db.liveDao().clearCategories(profile.id)
+            chunked(catEntities, 300) { db.liveDao().insertCategories(it) }
+            chunked(liveEntities, 300) { db.liveDao().insertStreams(it) }
+        }
+        val liveCount = liveEntities.size
+
+        // VOD movies (+ capture any legacy Stalker 5.2 `is_series=1` items inside VOD!).
+        // Persist categories immediately and flush each page batch right into Room, capping initial
+        // sync to STALKER_INITIAL_PAGES so huge portals (100k+ titles at 14/page) finish in seconds
+        // instead of hours. Remaining categories/pages load lazily in MediaGridFragment.
+        _syncState.value = SyncState.Running("Movie categories", step = "movies", liveDone = true, liveCount = liveCount)
+        val movieCats = runCatching { c.movieCategories() }.getOrDefault(emptyList())
+        val movieCatRestricted = movieCats.associate { it.id to (it.censored || isAdultName(it.name)) }
+        db.withTransaction {
+            val prevPrefs = db.movieDao().categories(profile.id).associateBy { it.categoryId }
+            val catEntities = movieCats.mapIndexed { i, cat ->
+                val prev = prevPrefs[cat.id]
+                MovieCategoryEntity(
+                    profileId = profile.id,
+                    categoryId = cat.id,
+                    name = cat.name,
+                    position = prev?.position ?: i,
+                    hidden = prev?.hidden ?: false,
+                    restricted = cat.censored || isAdultName(cat.name)
+                )
+            }
+            db.movieDao().clearCategories(profile.id)
+            chunked(catEntities, 300) { db.movieDao().insertCategories(it) }
+        }
+
+        val flushedMovieIds = HashSet<String>()
+        val legacySeriesItems = ArrayList<dev.openstream.tv.data.api.StalkerVodItem>()
+        var moviesFlushed = 0
+        var moviesTotalReported = 0
+        val vodAll = runCatching {
+            c.movieAndLegacySeriesItems(
+                categories = movieCats,
+                maxPages = STALKER_INITIAL_PAGES,
+                onPageBatch = { batch, total ->
+                    if (total > 0) moviesTotalReported = total
+                    val batchMovies = batch.filter { !it.isSeries }
+                    val batchLegacy = batch.filter { it.isSeries }
+                    if (batchLegacy.isNotEmpty()) legacySeriesItems.addAll(batchLegacy)
+                    if (batchMovies.isNotEmpty()) {
+                        kotlinx.coroutines.runBlocking {
+                            val added = upsertStalkerMovies(profile.id, batchMovies, movieCatRestricted, moviesFlushed)
+                            moviesFlushed += added
+                            batchMovies.forEach { flushedMovieIds.add(it.streamId) }
+                        }
+                    }
+                    _syncState.value = SyncState.Running(
+                        "Movies",
+                        current = flushedMovieIds.size,
+                        total = moviesTotalReported,
+                        step = "movies",
+                        liveDone = true,
+                        liveCount = liveCount,
+                        moviesCount = flushedMovieIds.size
+                    )
+                }
+            )
+        }.getOrDefault(emptyList())
+        // If legacy test/mock path returned items without firing onPageBatch, flush them now.
+        if (flushedMovieIds.isEmpty()) {
+            val movieItems = vodAll.filter { !it.isSeries }
+            if (movieItems.isNotEmpty()) {
+                moviesFlushed += upsertStalkerMovies(profile.id, movieItems, movieCatRestricted, moviesFlushed)
+                movieItems.forEach { flushedMovieIds.add(it.streamId) }
+            }
+            if (legacySeriesItems.isEmpty()) {
+                legacySeriesItems.addAll(vodAll.filter { it.isSeries })
+            }
+        }
+        val moviesCount = db.movieDao().count(profile.id).coerceAtLeast(flushedMovieIds.size)
+
+        // Series (modern Ministra `type=series`, falling back to legacy VOD `is_series=1` items)
+        _syncState.value = SyncState.Running(
+            "Series categories",
+            step = "series",
+            liveDone = true,
+            moviesDone = true,
+            liveCount = liveCount,
+            moviesCount = moviesCount
+        )
+        val modernSeriesCats = runCatching { c.seriesCategories() }.getOrDefault(emptyList())
+        val modernSeriesCatRestricted = modernSeriesCats.associate { it.id to (it.censored || isAdultName(it.name)) }
+        if (modernSeriesCats.isNotEmpty()) {
+            db.withTransaction {
+                val prevPrefs = db.seriesDao().categories(profile.id).associateBy { it.categoryId }
+                val catEntities = modernSeriesCats.mapIndexed { i, cat ->
+                    val prev = prevPrefs[cat.id]
+                    SeriesCategoryEntity(
+                        profileId = profile.id,
+                        categoryId = cat.id,
+                        name = cat.name,
+                        position = prev?.position ?: i,
+                        hidden = prev?.hidden ?: false,
+                        restricted = cat.censored || isAdultName(cat.name)
+                    )
+                }
+                db.seriesDao().clearCategories(profile.id)
+                chunked(catEntities, 300) { db.seriesDao().insertCategories(it) }
+            }
+        }
+
+        val flushedSeriesIds = HashSet<String>()
+        var seriesFlushed = 0
+        var seriesTotalReported = 0
+        val modernSeriesItems = runCatching {
+            c.seriesStreams(
+                categories = modernSeriesCats,
+                maxPages = STALKER_INITIAL_PAGES,
+                onPageBatch = { batch, total ->
+                    if (total > 0) seriesTotalReported = total
+                    kotlinx.coroutines.runBlocking {
+                        val added = upsertStalkerSeries(profile.id, batch, "series", modernSeriesCatRestricted, seriesFlushed)
+                        seriesFlushed += added
+                        batch.forEach { flushedSeriesIds.add(it.streamId) }
+                    }
+                    _syncState.value = SyncState.Running(
+                        "Series",
+                        current = flushedSeriesIds.size,
+                        total = seriesTotalReported,
+                        step = "series",
+                        liveDone = true,
+                        moviesDone = true,
+                        liveCount = liveCount,
+                        moviesCount = moviesCount,
+                        seriesCount = flushedSeriesIds.size
+                    )
+                }
+            )
+        }.getOrDefault(emptyList())
+
+        if (modernSeriesItems.isEmpty() && legacySeriesItems.isNotEmpty()) {
+            val used = legacySeriesItems.map { it.categoryId }.toSet()
+            val legacyCats = movieCats.filter { it.id in used }
+            val legacyCatRestricted = legacyCats.associate { it.id to (it.censored || isAdultName(it.name)) }
+            db.withTransaction {
+                val prevPrefs = db.seriesDao().categories(profile.id).associateBy { it.categoryId }
+                val catEntities = legacyCats.mapIndexed { i, cat ->
+                    val prev = prevPrefs[cat.id]
+                    SeriesCategoryEntity(
+                        profileId = profile.id,
+                        categoryId = cat.id,
+                        name = cat.name,
+                        position = prev?.position ?: i,
+                        hidden = prev?.hidden ?: false,
+                        restricted = cat.censored || isAdultName(cat.name)
+                    )
+                }
+                db.seriesDao().clearCategories(profile.id)
+                chunked(catEntities, 300) { db.seriesDao().insertCategories(it) }
+            }
+            upsertStalkerSeries(profile.id, legacySeriesItems, "vod", legacyCatRestricted, 0)
+            legacySeriesItems.forEach { flushedSeriesIds.add(it.streamId) }
+        }
+        val seriesCount = db.seriesDao().count(profile.id).coerceAtLeast(flushedSeriesIds.size)
+        return Triple(liveCount, moviesCount, seriesCount)
+    }
+
+    data class StalkerCachedPage(
+        val itemIds: List<String>,
+        val totalItems: Int,
+        val maxPageItems: Int,
+        val rawCount: Int
+    )
+
+    private suspend fun upsertStalkerMovies(
+        profileId: Long,
+        items: List<dev.openstream.tv.data.api.StalkerVodItem>,
+        restrictedCats: Map<String, Boolean>,
+        startNum: Int
+    ): Int {
+        if (items.isEmpty()) return 0
+        val ids = items.map { it.streamId }.distinct()
+        val existing = db.movieDao().byStreamIds(profileId, ids).map { it.streamId }.toSet()
+        val toInsert = ArrayList<MovieStreamEntity>(items.size)
+        val seen = HashSet<String>(existing)
+        var n = startNum
+        for (m in items) {
+            if (!seen.add(m.streamId)) continue
+            n++
+            toInsert.add(
+                MovieStreamEntity(
+                    profileId = profileId,
+                    streamId = m.streamId,
+                    name = m.name,
+                    icon = m.icon,
+                    categoryId = m.categoryId,
+                    containerExtension = m.containerExtension,
+                    rating = m.rating,
+                    added = m.added,
+                    tmdbId = m.tmdbId,
+                    num = n,
+                    url = m.cmd,
+                    isAdult = m.isAdult || (restrictedCats[m.categoryId] == true) || isAdultName(m.name)
+                )
+            )
+        }
+        if (toInsert.isNotEmpty()) {
+            db.withTransaction {
+                chunked(toInsert, 300) { db.movieDao().insertStreams(it) }
+            }
+        }
+        return toInsert.size
+    }
+
+    private suspend fun upsertStalkerSeries(
+        profileId: Long,
+        items: List<dev.openstream.tv.data.api.StalkerVodItem>,
+        sourceTag: String,
+        restrictedCats: Map<String, Boolean>,
+        startNum: Int
+    ): Int {
+        if (items.isEmpty()) return 0
+        val ids = items.map { it.streamId }.distinct()
+        val existing = db.seriesDao().bySeriesIds(profileId, ids).map { it.seriesId }.toSet()
+        val toInsert = ArrayList<SeriesStreamEntity>(items.size)
+        val seen = HashSet<String>(existing)
+        var n = startNum
+        for (s in items) {
+            if (!seen.add(s.streamId)) continue
+            n++
+            toInsert.add(
+                SeriesStreamEntity(
+                    profileId = profileId,
+                    seriesId = s.streamId,
+                    name = s.name,
+                    cover = s.icon,
+                    categoryId = s.categoryId,
+                    plot = s.plot,
+                    cast = s.cast,
+                    director = s.director,
+                    genre = s.genre,
+                    releaseDate = s.releaseDate,
+                    lastModified = s.added,
+                    rating = s.rating,
+                    backdrop = s.backdrop,
+                    episodeRunTime = s.duration,
+                    tmdbId = s.tmdbId,
+                    num = n,
+                    url = "$sourceTag:${s.cmd}",
+                    isAdult = s.isAdult || (restrictedCats[s.categoryId] == true) || isAdultName(s.name)
+                )
+            )
+        }
+        if (toInsert.isNotEmpty()) {
+            db.withTransaction {
+                chunked(toInsert, 300) { db.seriesDao().insertStreams(it) }
+            }
+        }
+        return toInsert.size
+    }
+
+    /** Lazy page loader for Stalker VOD/Series categories (14 items/page on typical portals). */
+    suspend fun fetchAndCacheStalkerPage(
+        profile: ProfileEntity,
+        kind: String,
+        categoryId: String,
+        page: Int,
+        sort: String = "added",
+        search: String = ""
+    ): StalkerCachedPage = withContext(Dispatchers.IO) {
+        if (profile.type != "stalker") return@withContext StalkerCachedPage(emptyList(), 0, 0, 0)
+        val c = stalkerClient(profile)
+        if (kind == "movie") {
+            val restrictedCats = db.movieDao().categories(profile.id).associate { it.categoryId to it.restricted }
+            val resp = c.moviePage(categoryId = categoryId, page = page, sortBy = sort, search = search)
+            val movies = resp.items.filter { !it.isSeries }
+            val baseNum = db.movieDao().count(profile.id)
+            upsertStalkerMovies(profile.id, movies, restrictedCats, baseNum)
+            StalkerCachedPage(movies.map { it.streamId }, resp.totalItems, resp.maxPageItems, resp.items.size)
+        } else {
+            val restrictedCats = db.seriesDao().categories(profile.id).associate { it.categoryId to it.restricted }
+            val resp = c.seriesPage(categoryId = categoryId, page = page, sortBy = sort, search = search)
+            val baseNum = db.seriesDao().count(profile.id)
+            upsertStalkerSeries(profile.id, resp.items, "series", restrictedCats, baseNum)
+            StalkerCachedPage(resp.items.map { it.streamId }, resp.totalItems, resp.maxPageItems, resp.items.size)
+        }
+    }
+
+    /** Fast server-side search for Stalker VOD/Series; caches hits in Room so detail pages work offline. */
+    suspend fun searchAndCacheStalker(
+        profile: ProfileEntity,
+        kind: String,
+        query: String
+    ): Int = withContext(Dispatchers.IO) {
+        if (profile.type != "stalker" || query.isBlank()) return@withContext 0
+        val res = fetchAndCacheStalkerPage(profile, kind, "*", page = 1, sort = "added", search = query.trim())
+        res.itemIds.size
+    }
+
+    private val STALKER_INITIAL_PAGES = 3
+
+    /**
+     * Resolves the playable stream URL across all profile types:
+     * - `m3u`: stored direct URL
+     * - `xtream`: built deterministically (or direct override)
+     * - `stalker`: always resolves via `create_link` (tokens/URLs are ephemeral)
+     */
+    suspend fun resolveStalkerPlayLink(
+        profile: ProfileEntity,
+        kind: String,
+        streamId: String,
+        directUrl: String = ""
+    ): dev.openstream.tv.data.api.StalkerPlayLink? = withContext(Dispatchers.IO) {
+        if (profile.type != "stalker") return@withContext null
+        val rawCmd = when (kind) {
+            "live" -> db.liveDao().byStreamId(profile.id, streamId)?.url.orEmpty().ifBlank { directUrl }
+            "movie" -> db.movieDao().byStreamId(profile.id, streamId)?.url.orEmpty().ifBlank { directUrl }
+            else -> db.episodeDao().byEpisodeId(profile.id, streamId)?.url.orEmpty().ifBlank { directUrl }
+        }
+        if (rawCmd.isBlank()) return@withContext null
+        stalkerClient(profile).createPlayLink(kind, rawCmd, streamId)
+    }
+
+    suspend fun resolvePlayUrl(
+        profile: ProfileEntity,
+        kind: String,
+        streamId: String,
+        directUrl: String = ""
+    ): String? = withContext(Dispatchers.IO) {
+        when (profile.type) {
+            "stalker" -> {
+                val rawCmd = when (kind) {
+                    "live" -> db.liveDao().byStreamId(profile.id, streamId)?.url.orEmpty().ifBlank { directUrl }
+                    "movie" -> db.movieDao().byStreamId(profile.id, streamId)?.url.orEmpty().ifBlank { directUrl }
+                    else -> db.episodeDao().byEpisodeId(profile.id, streamId)?.url.orEmpty().ifBlank { directUrl }
+                }
+                if (rawCmd.isBlank()) return@withContext null
+                stalkerClient(profile).createLink(kind, rawCmd, streamId)
+            }
+            "m3u" -> {
+                if (directUrl.isNotBlank()) directUrl
+                else when (kind) {
+                    "live" -> db.liveDao().byStreamId(profile.id, streamId)?.url
+                    "movie" -> db.movieDao().byStreamId(profile.id, streamId)?.url
+                    else -> db.episodeDao().byEpisodeId(profile.id, streamId)?.url
+                }
+            }
+            else -> {
+                if (directUrl.isNotBlank()) directUrl
+                else {
+                    val c = client(profile)
+                    when (kind) {
+                        "live" -> c.liveUrl(streamId)
+                        "movie" -> {
+                            val movie = db.movieDao().byStreamId(profile.id, streamId)
+                            c.movieUrl(streamId, movie?.containerExtension ?: "mp4")
+                        }
+                        else -> {
+                            val ep = db.episodeDao().byEpisodeId(profile.id, streamId)
+                            c.seriesUrl(streamId, ep?.containerExtension ?: "mp4")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    suspend fun resolveCatchupUrl(
+        profile: ProfileEntity,
+        channel: LiveStreamEntity,
+        startUtcMs: Long,
+        durationMin: Int
+    ): String? = withContext(Dispatchers.IO) {
+        when (profile.type) {
+            "m3u" -> null
+            "stalker" -> stalkerClient(profile).timeshiftUrl(channel.streamId, startUtcMs, durationMin).takeIf { it.isNotBlank() }
+            else -> client(profile).timeshiftUrl(channel.streamId, startUtcMs, durationMin, profile.serverTimezone)
         }
     }
 
@@ -1247,10 +1784,15 @@ class ContentRepository(
         val channels = db.liveDao().epgChannelIds(profile.id).toSet()
         if (channels.isEmpty()) return@withContext 0
 
+        val now = System.currentTimeMillis()
+        val from = now - prefs.epgDaysPast * DAY
+        val to = now + prefs.epgDaysFuture * DAY
+
         val url = when {
             prefs.epgUrlOverride.isNotBlank() -> prefs.epgUrlOverride
             profile.epgUrl.isNotBlank() -> profile.epgUrl
             profile.type == "xtream" -> client(profile).epgXmlUrl()
+            profile.type == "stalker" -> ""
             else -> return@withContext 0
         }
 
@@ -1264,9 +1806,50 @@ class ContentRepository(
             moviesCount = moviesCount,
             seriesCount = seriesCount
         )
-        val now = System.currentTimeMillis()
-        val from = now - prefs.epgDaysPast * DAY
-        val to = now + prefs.epgDaysFuture * DAY
+
+        if (profile.type == "stalker" && url.isEmpty()) {
+            var cleared = false
+            var inserted = 0
+            var batch = ArrayList<dev.openstream.tv.data.db.EpgEntity>(2000)
+            val periodHours = (prefs.epgDaysFuture.coerceAtLeast(1) * 24).coerceAtMost(72)
+            try {
+                stalkerClient(profile).streamEpgInfo(
+                    periodHours = periodHours,
+                    allowedChannels = channels,
+                    fromUtc = from,
+                    toUtc = to
+                ) { p ->
+                    if (!cleared) {
+                        kotlinx.coroutines.runBlocking { db.epgDao().clear(profile.id) }
+                        cleared = true
+                    }
+                    batch.add(
+                        dev.openstream.tv.data.db.EpgEntity(
+                            profileId = profile.id,
+                            channelId = p.channelId,
+                            title = p.title,
+                            desc = p.desc,
+                            startUtc = p.startUtc,
+                            endUtc = p.endUtc
+                        )
+                    )
+                    if (batch.size >= 2000) {
+                        val copy = batch
+                        batch = ArrayList(2000)
+                        saveEpgBatch(copy)
+                        inserted += copy.size
+                    }
+                }
+            } catch (e: Exception) {
+                if (inserted == 0 && batch.isEmpty()) throw e
+            }
+            if (batch.isNotEmpty()) {
+                saveEpgBatch(batch)
+                inserted += batch.size
+            }
+            if (inserted > 0) prefs.lastEpgSyncAt = System.currentTimeMillis()
+            return@withContext inserted
+        }
 
         db.epgDao().clear(profile.id)
 
@@ -1358,6 +1941,28 @@ class ContentRepository(
     suspend fun downloadSeriesInfo(profile: ProfileEntity, series: SeriesStreamEntity): List<EpisodeEntity> =
         withContext(Dispatchers.IO) {
             if (profile.type == "m3u") return@withContext db.episodeDao().list(profile.id, series.seriesId)
+            if (profile.type == "stalker") {
+                val eps = stalkerClient(profile).seriesEpisodes(series.seriesId, series.url)
+                val list = eps.map {
+                    EpisodeEntity(
+                        profileId = profile.id,
+                        seriesId = series.seriesId,
+                        season = it.season,
+                        episode = it.episode,
+                        episodeId = it.episodeId,
+                        title = it.title.ifBlank { "Episode ${it.episode}" },
+                        containerExtension = it.containerExtension,
+                        durationSecs = it.durationSecs,
+                        plot = it.plot,
+                        icon = it.icon,
+                        rating = it.rating,
+                        url = it.cmd
+                    )
+                }
+                db.episodeDao().clear(profile.id, series.seriesId)
+                chunked(list, 300) { db.episodeDao().insertAll(it) }
+                return@withContext list
+            }
             val info = client(profile).seriesInfo(series.seriesId)
             val list = info.episodes.map {
                 EpisodeEntity(
@@ -1381,17 +1986,29 @@ class ContentRepository(
 
     suspend fun downloadVodInfo(profile: ProfileEntity, streamId: String) =
         withContext(Dispatchers.IO) {
-            if (profile.type == "m3u") null else client(profile).vodInfo(streamId)
+            when (profile.type) {
+                "m3u" -> null
+                "stalker" -> stalkerClient(profile).vodInfo(streamId)
+                else -> client(profile).vodInfo(streamId)
+            }
         }
 
     suspend fun shortEpg(profile: ProfileEntity, streamId: String): List<dev.openstream.tv.data.api.XtProgram> =
         withContext(Dispatchers.IO) {
-            if (profile.type == "m3u") emptyList() else client(profile).shortEpg(streamId)
+            when (profile.type) {
+                "m3u" -> emptyList()
+                "stalker" -> stalkerClient(profile).shortEpg(streamId)
+                else -> client(profile).shortEpg(streamId)
+            }
         }
 
     suspend fun catchupPrograms(profile: ProfileEntity, streamId: String): List<dev.openstream.tv.data.api.XtProgram> =
         withContext(Dispatchers.IO) {
-            if (profile.type == "m3u") emptyList() else client(profile).simpleDataTable(streamId)
+            when (profile.type) {
+                "m3u" -> emptyList()
+                "stalker" -> stalkerClient(profile).shortEpg(streamId, limit = 24)
+                else -> client(profile).simpleDataTable(streamId)
+            }
         }
 
     companion object {

@@ -256,7 +256,7 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             val p = repo.activeProfile()
             b.profileName.text = p?.name ?: getString(R.string.settings_profiles)
-            if (p != null && p.type == "xtream") {
+            if (p != null && (p.type == "xtream" || p.type == "stalker")) {
                 val parts = ArrayList<String>(3)
                 if (p.status.isNotBlank()) parts.add(p.status)
                 if (p.expDate > 0L) {

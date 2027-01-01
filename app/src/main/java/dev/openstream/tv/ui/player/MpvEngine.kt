@@ -276,6 +276,11 @@ class MpvEngine(private val surfaceView: SurfaceView, private val context: Conte
     private var pendingSeekMs: Long = -1
     private var pendingAudioTrackId: Int = -1
     private var pendingSubtitleTrackId: Int = -1
+    private var pendingExternalSubtitles: List<ExternalSubtitle> = emptyList()
+
+    override fun setExternalSubtitles(subtitles: List<ExternalSubtitle>) {
+        pendingExternalSubtitles = subtitles
+    }
     @Volatile private var restorePausedOnLoad: Boolean = false
     @Volatile private var subDelayMs: Long = 0L
     @Volatile private var lastSubText: String = ""
@@ -873,6 +878,16 @@ class MpvEngine(private val surfaceView: SurfaceView, private val context: Conte
                     }
                     val restoreSid = pendingSubtitleTrackId
                     pendingSubtitleTrackId = -1
+                    if (pendingExternalSubtitles.isNotEmpty()) {
+                        val subsToAdd = pendingExternalSubtitles
+                        mpv?.let { m ->
+                            for (sub in subsToAdd) {
+                                runCatching {
+                                    m.command(arrayOf("sub-add", sub.url, "auto", sub.label.ifBlank { sub.language }, sub.language))
+                                }
+                            }
+                        }
+                    }
                     if (restoreSid > 0) {
                         mpv?.let {
                             runCatching { it.setPropertyString("sub-visibility", "yes") }
