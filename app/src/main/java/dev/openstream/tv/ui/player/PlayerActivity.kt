@@ -76,6 +76,7 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
         const val EXTRA_EPG_CHANNEL_ID = "epg_channel_id"
         const val EXTRA_RESUME_MS = "resume_ms"
         const val EXTRA_URL = "url"
+        const val EXTRA_URL_RESOLVED = "url_resolved"
         const val EXTRA_RANDOM_MODE = "random_mode"
         const val EXTRA_RANDOM_SCOPE_ALL = "random_scope_all"
         const val EXTRA_START_PORTRAIT = "start_portrait"
@@ -104,6 +105,7 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
             episode: Int = 0,
             resumeMs: Long = 0,
             url: String = "",
+            urlIsResolved: Boolean = false,
             randomMode: Boolean = false,
             randomScopeAll: Boolean = false,
             startPortrait: Boolean = false
@@ -122,6 +124,7 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
                 putExtra(EXTRA_EPISODE, episode)
                 putExtra(EXTRA_RESUME_MS, resumeMs)
                 putExtra(EXTRA_URL, url)
+                putExtra(EXTRA_URL_RESOLVED, urlIsResolved)
                 putExtra(EXTRA_RANDOM_MODE, randomMode)
                 putExtra(EXTRA_RANDOM_SCOPE_ALL, randomScopeAll)
                 putExtra(EXTRA_START_PORTRAIT, startPortrait)
@@ -149,6 +152,7 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
     private var categoryId: String = ""
     private var epgChannelId: String = ""
     private var directUrl: String = ""
+    private var urlIsResolved: Boolean = false
     private var resolvedUrl: String = ""
     private var resumeMs: Long = 0L
     private var lastKnownPosMs: Long = 0L
@@ -298,6 +302,7 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
         categoryId = intent.getStringExtra(EXTRA_CATEGORY_ID) ?: ""
         epgChannelId = intent.getStringExtra(EXTRA_EPG_CHANNEL_ID) ?: ""
         directUrl = intent.getStringExtra(EXTRA_URL) ?: ""
+        urlIsResolved = intent.getBooleanExtra(EXTRA_URL_RESOLVED, false)
         resumeMs = intent.getLongExtra(EXTRA_RESUME_MS, 0L)
         if (savedInstanceState != null) {
             val savedPos = savedInstanceState.getLong(STATE_RESUME_MS, 0L)
@@ -540,27 +545,13 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
     // -----------------------------------------------------------------------
 
     private suspend fun buildUrl(): String? = withContext(Dispatchers.IO) {
-        if (directUrl.isNotBlank()) return@withContext directUrl
         val profile = db.profileDao().byId(profileId) ?: return@withContext null
-        if (profile.type == "m3u") {
-            return@withContext when (kind) {
-                KIND_LIVE -> db.liveDao().byStreamId(profileId, streamId)?.url
-                KIND_MOVIE -> db.movieDao().byStreamId(profileId, streamId)?.url
-                else -> db.episodeDao().byEpisodeId(profileId, streamId)?.url
-            }
+        if (profile.type == "stalker") {
+            if (urlIsResolved && directUrl.isNotBlank()) return@withContext directUrl
+            return@withContext repo.resolvePlayUrl(profile, kind, streamId, directUrl)
         }
-        val client = repo.client(profile)
-        when (kind) {
-            KIND_LIVE -> client.liveUrl(streamId)
-            KIND_MOVIE -> {
-                val movie = db.movieDao().byStreamId(profileId, streamId)
-                client.movieUrl(streamId, movie?.containerExtension ?: "mp4")
-            }
-            else -> {
-                val ep = db.episodeDao().byEpisodeId(profileId, streamId)
-                client.seriesUrl(streamId, ep?.containerExtension ?: "mp4")
-            }
-        }
+        if (directUrl.isNotBlank()) return@withContext directUrl
+        repo.resolvePlayUrl(profile, kind, streamId)
     }
 
     private fun startPlayback(resumeOverride: Long? = null, forceRecreate: Boolean = false) {
@@ -573,7 +564,13 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
         updateStatusHud()
         val expectedStreamId = streamId
         playbackJob = lifecycleScope.launch {
-            val url = buildUrl()
+            val url = try {
+                buildUrl()
+            } catch (e: Exception) {
+                if (streamId != expectedStreamId) return@launch
+                onError(e.message?.takeIf { it.isNotBlank() } ?: "No stream URL")
+                return@launch
+            }
             if (streamId != expectedStreamId) return@launch
             if (url.isNullOrBlank()) {
                 onError("No stream URL")
@@ -1706,6 +1703,7 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
         epgChannelId = ch.epgChannelId
         categoryId = ch.categoryId
         directUrl = ch.url
+        urlIsResolved = false
         b.title.text = ch.name
         channelAdapter?.updateSelected(ch.streamId)
         updateFavoriteIcon()
@@ -1736,6 +1734,7 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
         episodeNumber = e
         titleText = title
         directUrl = url
+        urlIsResolved = false
         if (icon.isNotBlank()) iconUrl = icon
         resumeMs = 0L
         lastKnownPosMs = 0L

@@ -31,6 +31,14 @@ sealed class TransferPayload {
         val m3uUrl: String,
         val epgUrl: String
     ) : TransferPayload()
+
+    data class Stalker(
+        val name: String,
+        val portalUrl: String,
+        val macAddress: String,
+        val serialNumber: String = "",
+        val deviceId: String = ""
+    ) : TransferPayload()
 }
 
 /**
@@ -341,6 +349,14 @@ class LocalSetupServer(
                     val epg = form["epg_url"]?.trim().orEmpty().take(1024)
                     if (url.isEmpty()) null else TransferPayload.M3uUrl(name, url, epg)
                 }
+                "stalker" -> {
+                    val portal = form["portal_url"]?.trim().orEmpty().take(512)
+                    val mac = form["mac"]?.trim().orEmpty().take(32)
+                    val sn = form["sn"]?.trim().orEmpty().take(128)
+                    val devId = form["device_id"]?.trim().orEmpty().take(128)
+                    if (portal.isEmpty() || mac.isEmpty()) null
+                    else TransferPayload.Stalker(name, portal, mac, sn, devId)
+                }
                 else -> {
                     val server = form["server"]?.trim().orEmpty().take(512)
                     val user = form["username"]?.trim().orEmpty().take(256)
@@ -446,6 +462,10 @@ input:focus{outline:none;border-color:#7C6CFF}
             val lPass = if (fr) "Mot de passe" else "Password"
             val lM3u = if (fr) "URL M3U / M3U8" else "M3U / M3U8 URL"
             val lEpg = if (fr) "URL EPG (optionnel)" else "EPG URL (optional)"
+            val lPortal = if (fr) "URL du portail" else "Portal URL"
+            val lMac = if (fr) "Adresse MAC" else "MAC address"
+            val lSn = if (fr) "Numéro de série (optionnel)" else "Serial number (optional)"
+            val lDev = if (fr) "Device ID (optionnel)" else "Device ID (optional)"
             val lSend = if (fr) "Envoyer sur la TV" else "Send to TV"
             val foot = if (fr) "Connexion locale directe sur votre Wi-Fi · rien n'est envoyé sur Internet." else "Direct local Wi-Fi transfer · nothing leaves your network."
             val body = """
@@ -454,6 +474,7 @@ input:focus{outline:none;border-color:#7C6CFF}
 <div class="tabs">
   <button type="button" class="tab active" id="t-xt" onclick="setMode('xtream')">Xtream Codes</button>
   <button type="button" class="tab" id="t-m3u" onclick="setMode('m3u')">M3U URL</button>
+  <button type="button" class="tab" id="t-st" onclick="setMode('stalker')">MAG / Stalker</button>
 </div>
 <form method="post" action="/submit">
   <input type="hidden" name="t" value="${escAttr(token)}">
@@ -474,21 +495,35 @@ input:focus{outline:none;border-color:#7C6CFF}
     <label for="epg_url">$lEpg</label>
     <input id="epg_url" name="epg_url" type="url" inputmode="url" autocomplete="off" placeholder="http://server.example/epg.xml">
   </div>
+  <div id="g-stalker" class="hide">
+    <label for="portal_url">$lPortal</label>
+    <input id="portal_url" name="portal_url" type="url" inputmode="url" autocomplete="off" placeholder="http://portal.example:8080/c/">
+    <label for="mac">$lMac</label>
+    <input id="mac" name="mac" type="text" autocomplete="off" autocapitalize="characters" placeholder="00:1A:79:XX:XX:XX">
+    <label for="sn">$lSn</label>
+    <input id="sn" name="sn" type="text" autocomplete="off">
+    <label for="device_id">$lDev</label>
+    <input id="device_id" name="device_id" type="text" autocomplete="off">
+  </div>
   <button type="submit" class="btn">$lSend</button>
 </form>
 <div class="foot">$foot</div>
 <script>
 function setMode(m){
   document.getElementById('mode').value=m;
-  var xt=(m==='xtream');
+  var xt=(m==='xtream'), m3=(m==='m3u'), st=(m==='stalker');
   document.getElementById('t-xt').className='tab'+(xt?' active':'');
-  document.getElementById('t-m3u').className='tab'+(xt?'':' active');
+  document.getElementById('t-m3u').className='tab'+(m3?' active':'');
+  document.getElementById('t-st').className='tab'+(st?' active':'');
   document.getElementById('g-xtream').className=xt?'':'hide';
-  document.getElementById('g-m3u').className=xt?'hide':'';
+  document.getElementById('g-m3u').className=m3?'':'hide';
+  document.getElementById('g-stalker').className=st?'':'hide';
   document.getElementById('server').required=xt;
   document.getElementById('username').required=xt;
   document.getElementById('password').required=xt;
-  document.getElementById('m3u_url').required=!xt;
+  document.getElementById('m3u_url').required=m3;
+  document.getElementById('portal_url').required=st;
+  document.getElementById('mac').required=st;
 }
 </script>"""
             return pageShell(title, body)

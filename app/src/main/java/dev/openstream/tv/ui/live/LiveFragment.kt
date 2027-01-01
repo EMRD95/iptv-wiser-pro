@@ -632,9 +632,12 @@ class LiveFragment : Fragment() {
         previewJob = viewLifecycleOwner.lifecycleScope.launch {
             delay(500)
             val url = withContext(Dispatchers.IO) {
-                if (stream.url.isNotBlank()) return@withContext stream.url
                 val profile = db.profileDao().byId(profileId) ?: return@withContext ""
-                repo.client(profile).liveUrl(stream.streamId)
+                try {
+                    repo.resolvePlayUrl(profile, "live", stream.streamId, stream.url).orEmpty()
+                } catch (_: Exception) {
+                    ""
+                }
             }
             if (url.isBlank() || previewStreamId != stream.streamId) return@launch
             try {

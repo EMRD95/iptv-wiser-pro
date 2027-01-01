@@ -119,9 +119,10 @@ class UiSmokeTest {
         app.container.prefs.activeProfileId = 0
         val activity = Robolectric.buildActivity(LoginActivity::class.java).setup().get()
         val tabs = activity.findViewById<RecyclerView>(R.id.tabs)
-        waitFor { tabs.adapter != null && tabs.adapter!!.itemCount == 4 }
-        assertEquals(4, tabs.adapter!!.itemCount)
+        waitFor { tabs.adapter != null && tabs.adapter!!.itemCount == 5 }
+        assertEquals(5, tabs.adapter!!.itemCount)
         assertEquals(View.VISIBLE, activity.findViewById<View>(R.id.groupXtream).visibility)
+        assertEquals(View.GONE, activity.findViewById<View>(R.id.groupStalker).visibility)
         assertEquals(View.GONE, activity.findViewById<View>(R.id.groupProfiles).visibility)
 
         val submit = activity.findViewById<View>(R.id.submitBtn)
@@ -130,7 +131,15 @@ class UiSmokeTest {
         assertNotNull(togglePass)
         assertTrue(!togglePass.isFocusableInTouchMode)
 
-        val holder = tabs.findViewHolderForAdapterPosition(3)
+        val stalkerTab = tabs.findViewHolderForAdapterPosition(3)
+        if (stalkerTab != null) {
+            stalkerTab.itemView.performClick()
+            idle()
+            assertEquals(View.VISIBLE, activity.findViewById<View>(R.id.groupStalker).visibility)
+            assertEquals(View.VISIBLE, activity.findViewById<View>(R.id.submitBtn).visibility)
+        }
+
+        val holder = tabs.findViewHolderForAdapterPosition(4)
         if (holder != null) {
             holder.itemView.performClick()
             idle()

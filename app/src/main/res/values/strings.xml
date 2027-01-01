@@ -16,7 +16,14 @@
     <string name="login_tab_xtream">Xtream Codes</string>
     <string name="login_tab_m3u_url">M3U URL</string>
     <string name="login_tab_m3u_file">M3U file</string>
+    <string name="login_tab_stalker">MAG / Stalker</string>
     <string name="login_tab_profiles">Profiles</string>
+    <string name="field_portal_url">Portal URL (http://host:port/c/)</string>
+    <string name="field_mac">MAC address (00:1A:79:XX:XX:XX)</string>
+    <string name="field_stalker_sn">Serial number (optional)</string>
+    <string name="field_stalker_device_id">Device ID (optional)</string>
+    <string name="login_invalid_mac">Invalid MAC address. Expected format: 00:1A:79:XX:XX:XX.</string>
+    <string name="login_stalker_bad_response">The server did not return a valid MAG / Stalker Portal response.</string>
     <string name="field_name">Profile name (optional)</string>
     <string name="field_server">Server URL (http://host:port)</string>
     <string name="field_username">Username</string>

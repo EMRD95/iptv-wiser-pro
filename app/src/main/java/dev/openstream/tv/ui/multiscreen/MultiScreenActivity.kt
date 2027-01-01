@@ -144,9 +144,12 @@ class MultiScreenActivity : AppCompatActivity() {
         pv.player = player
         lifecycleScope.launch {
             val url = withContext(Dispatchers.IO) {
-                if (stream.url.isNotBlank()) return@withContext stream.url
                 val profile = db.profileDao().byId(profileId) ?: return@withContext ""
-                repo.client(profile).liveUrl(stream.streamId)
+                try {
+                    repo.resolvePlayUrl(profile, "live", stream.streamId, stream.url).orEmpty()
+                } catch (_: Exception) {
+                    ""
+                }
             }
             if (url.isBlank()) return@launch
             player.setMediaItem(MediaItem.fromUri(url))
