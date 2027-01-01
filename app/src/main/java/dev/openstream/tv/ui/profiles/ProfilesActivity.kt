@@ -34,7 +34,7 @@ class ProfilesActivity : AppCompatActivity() {
         applyEdgeToEdgeInsets(b.root)
 
         b.btnBack.setOnClickListener { finish() }
-        adapter = ProfileAdapter(emptyList(), prefs.activeProfileId, onClick = { p -> switchTo(p) }, onLongClick = { p -> confirmDelete(p) })
+        adapter = ProfileAdapter(emptyList(), prefs.activeProfileId, onClick = { p -> switchTo(p) }, onLongClick = { p -> showProfileActions(p) })
         b.profiles.layoutManager = LinearLayoutManager(this)
         b.profiles.adapter = adapter
 
@@ -98,6 +98,23 @@ class ProfilesActivity : AppCompatActivity() {
             startActivity(MainActivity.intent(this@ProfilesActivity))
             finish()
         }
+    }
+
+    private fun showProfileActions(p: ProfileEntity) {
+        val actions = arrayOf(getString(R.string.edit), getString(R.string.delete))
+        MaterialAlertDialogBuilder(this)
+            .setTitle(p.name)
+            .setItems(actions) { _, which ->
+                when (which) {
+                    0 -> startActivity(
+                        Intent(this, LoginActivity::class.java)
+                            .putExtra(LoginActivity.EXTRA_ADD_ONLY, true)
+                            .putExtra(LoginActivity.EXTRA_EDIT_PROFILE_ID, p.id)
+                    )
+                    1 -> confirmDelete(p)
+                }
+            }
+            .show()
     }
 
     private fun confirmDelete(p: ProfileEntity) {
