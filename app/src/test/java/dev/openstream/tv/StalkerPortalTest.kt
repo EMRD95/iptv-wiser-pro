@@ -367,7 +367,16 @@ class StalkerPortalTest {
     @Test
     fun loginActivityValidatesMacAndLocalSetupParsesStalker() {
         val payload = LocalSetupServer.parsePayload(
-            mapOf("mode" to "stalker", "name" to "Living Room", "portal_url" to "http://p.test/c/", "mac" to "00:1a:79:aa:bb:cc", "sn" to "SN1", "device_id" to "D1")
+            mapOf(
+                "mode" to "stalker",
+                "name" to "Living Room",
+                "portal_url" to "http://p.test/c/",
+                "mac" to "00:1a:79:aa:bb:cc",
+                "sn" to "SN1",
+                "device_id" to "D1",
+                "device_id2" to "D2",
+                "signature" to "SIG1"
+            )
         )
         assertTrue(payload is TransferPayload.Stalker)
         payload as TransferPayload.Stalker
@@ -376,6 +385,8 @@ class StalkerPortalTest {
         assertEquals("00:1a:79:aa:bb:cc", payload.macAddress)
         assertEquals("SN1", payload.serialNumber)
         assertEquals("D1", payload.deviceId)
+        assertEquals("D2", payload.deviceId2)
+        assertEquals("SIG1", payload.signature)
         assertNull(LocalSetupServer.parsePayload(mapOf("mode" to "stalker", "portal_url" to "http://p.test", "mac" to "")))
 
         app.container.prefs.activeProfileId = 0
@@ -548,5 +559,51 @@ class StalkerPortalTest {
         assertTrue(ParentalFilter.isStreamIdBlocked(app.container.db, profile.id, app.container.prefs, "live", "4"))
         assertFalse(ParentalFilter.isStreamIdBlocked(app.container.db, profile.id, app.container.prefs, "live", "1"))
         println("LIVE_MINISTRA_OK live=${state.live} movies=${state.movies} vodUrl=$vodUrl liveUrl=$liveUrl epg=${epg.size}")
+    }
+
+    @Test
+    fun streamHeadersPrehashRenewalAndWatchdogKeepAliveWork() {
+        val prehashes = ArrayList<String>()
+        val watchdogPaths = ArrayList<String>()
+        val tokenSeq = AtomicInteger(0)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path ?: ""
+                return when {
+                    path.contains("action=handshake") -> {
+                        val ph = path.substringAfter("prehash=", "").substringBefore('&')
+                        prehashes.add(ph)
+                        MockResponse().setBody("{\"js\":{\"token\":\"TOK_${tokenSeq.incrementAndGet()}\",\"random\":\"r1\"}}")
+                    }
+                    path.contains("action=get_profile") -> MockResponse().setBody("{\"js\":{\"status\":0,\"blocked\":0,\"default_timezone\":\"Europe/Paris\"}}")
+                    path.contains("action=get_main_info") -> MockResponse().setBody("{\"js\":{}}")
+                    path.contains("type=watchdog") && path.contains("action=get_events") -> {
+                        watchdogPaths.add(path)
+                        MockResponse().setBody("{\"js\":{\"data\":{\"msgs\":0}}}")
+                    }
+                    else -> MockResponse().setBody("{\"js\":{}}")
+                }
+            }
+        }
+
+        val c = StalkerClient(baseUrl() + "/portal.php", "00:1A:79:10:20:30", retryDelayMs = 1L)
+        c.login()
+        val headers = c.streamHeaders()
+        assertEquals("${baseUrl()}/c/", headers["Referer"])
+        assertTrue(headers["Cookie"]?.contains("00%3A1A%3A79%3A10%3A20%3A30") == true)
+        assertTrue(headers["Cookie"]?.contains("Europe%2FParis") == true)
+
+        c.sendWatchdog(isLive = true)
+        c.sendWatchdog(isLive = false)
+        assertTrue(watchdogPaths.any { it.contains("cur_play_type=1") })
+        assertTrue(watchdogPaths.any { it.contains("cur_play_type=2") })
+
+        // Renewing handshake must send SHA-1("TOK_1") as prehash!
+        c.handshake()
+        val expectedSha1 = java.security.MessageDigest.getInstance("SHA-1")
+            .digest("TOK_1".toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        assertEquals("0", prehashes[0])
+        assertEquals(expectedSha1, prehashes[1])
     }
 }

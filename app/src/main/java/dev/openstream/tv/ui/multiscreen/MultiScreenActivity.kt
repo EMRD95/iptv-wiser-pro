@@ -14,7 +14,9 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import dev.openstream.tv.R
@@ -143,16 +145,25 @@ class MultiScreenActivity : AppCompatActivity() {
         slot.player = player
         pv.player = player
         lifecycleScope.launch {
-            val url = withContext(Dispatchers.IO) {
-                val profile = db.profileDao().byId(profileId) ?: return@withContext ""
-                try {
+            val resolved = withContext(Dispatchers.IO) {
+                val profile = db.profileDao().byId(profileId) ?: return@withContext null
+                val url = try {
                     repo.resolvePlayUrl(profile, "live", stream.streamId, stream.url).orEmpty()
                 } catch (_: Exception) {
                     ""
                 }
-            }
-            if (url.isBlank()) return@launch
-            player.setMediaItem(MediaItem.fromUri(url))
+                if (url.isBlank()) return@withContext null
+                val ua = stream.userAgent.ifBlank { profile.userAgent.ifBlank { prefs.userAgent } }
+                val headers = LinkedHashMap<String, String>()
+                if (profile.type == "stalker") headers.putAll(repo.stalkerStreamHeaders(profile))
+                if (stream.referer.isNotBlank()) headers["Referer"] = stream.referer
+                Triple(url, ua, headers)
+            } ?: return@launch
+            val (url, ua, headers) = resolved
+            val ds = DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true)
+            if (ua.isNotBlank()) ds.setUserAgent(ua)
+            if (headers.isNotEmpty()) ds.setDefaultRequestProperties(headers)
+            player.setMediaSource(DefaultMediaSourceFactory(ds).createMediaSource(MediaItem.fromUri(url)))
             player.prepare()
             player.playWhenReady = true
         }

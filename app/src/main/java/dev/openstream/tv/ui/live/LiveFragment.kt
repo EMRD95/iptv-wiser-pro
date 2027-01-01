@@ -631,18 +631,28 @@ class LiveFragment : Fragment() {
         if (stream.drmType.isNotBlank() && stream.drmKey.isNotBlank()) return
         previewJob = viewLifecycleOwner.lifecycleScope.launch {
             delay(500)
-            val url = withContext(Dispatchers.IO) {
-                val profile = db.profileDao().byId(profileId) ?: return@withContext ""
-                try {
+            val resolved = withContext(Dispatchers.IO) {
+                val profile = db.profileDao().byId(profileId) ?: return@withContext null
+                val url = try {
                     repo.resolvePlayUrl(profile, "live", stream.streamId, stream.url).orEmpty()
                 } catch (_: Exception) {
                     ""
                 }
-            }
-            if (url.isBlank() || previewStreamId != stream.streamId) return@launch
+                if (url.isBlank()) return@withContext null
+                val ua = stream.userAgent.ifBlank { profile.userAgent.ifBlank { prefs.userAgent } }
+                val headers = LinkedHashMap<String, String>()
+                if (profile.type == "stalker") headers.putAll(repo.stalkerStreamHeaders(profile))
+                if (stream.referer.isNotBlank()) headers["Referer"] = stream.referer
+                Triple(url, ua, headers)
+            } ?: return@launch
+            val (url, ua, headers) = resolved
+            if (previewStreamId != stream.streamId) return@launch
             try {
                 val p = ensurePreviewPlayer() ?: return@launch
-                p.setMediaItem(MediaItem.fromUri(url))
+                val ds = androidx.media3.datasource.DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true)
+                if (ua.isNotBlank()) ds.setUserAgent(ua)
+                if (headers.isNotEmpty()) ds.setDefaultRequestProperties(headers)
+                p.setMediaSource(androidx.media3.exoplayer.source.DefaultMediaSourceFactory(ds).createMediaSource(MediaItem.fromUri(url)))
                 p.prepare()
                 p.playWhenReady = true
             } catch (_: Exception) {

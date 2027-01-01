@@ -269,6 +269,7 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
     private var netSpeedJob: kotlinx.coroutines.Job? = null
     private var netSpeedSupported: Boolean = true
     private var playbackJob: kotlinx.coroutines.Job? = null
+    private var watchdogJob: kotlinx.coroutines.Job? = null
     private var epgJob: kotlinx.coroutines.Job? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -584,9 +585,13 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
             val ua = liveMeta?.userAgent?.ifBlank { null }
                 ?: profile?.userAgent?.ifBlank { null }
                 ?: prefs.userAgent.ifBlank { XtreamClient.DEFAULT_USER_AGENT }
-            val headers = if (!liveMeta?.referer.isNullOrBlank()) {
-                mapOf("Referer" to liveMeta!!.referer)
-            } else emptyMap()
+            val headers = LinkedHashMap<String, String>()
+            if (profile?.type == "stalker") {
+                headers.putAll(repo.stalkerStreamHeaders(profile))
+            }
+            if (!liveMeta?.referer.isNullOrBlank()) {
+                headers["Referer"] = liveMeta!!.referer
+            }
             val drmType = liveMeta?.drmType ?: ""
             val drmKey = liveMeta?.drmKey ?: ""
             val manifestType = liveMeta?.manifestType ?: ""
@@ -632,12 +637,25 @@ class PlayerActivity : AppCompatActivity(), PlayerEngine.Callback {
             updateStatusHud()
             startNetSpeedUpdates()
             if (!isLive) startPositionUpdates()
+            if (profile?.type == "stalker") startStalkerWatchdog(profile)
+        }
+    }
+
+    private fun startStalkerWatchdog(profile: dev.openstream.tv.data.db.ProfileEntity) {
+        watchdogJob?.cancel()
+        watchdogJob = lifecycleScope.launch {
+            while (isActive) {
+                delay(60_000L)
+                repo.sendStalkerWatchdog(profile, isLive)
+            }
         }
     }
 
     private fun releaseEngine() {
         positionJob?.cancel()
         positionJob = null
+        watchdogJob?.cancel()
+        watchdogJob = null
         engineStreamId = ""
         engine?.let {
             it.callback = null

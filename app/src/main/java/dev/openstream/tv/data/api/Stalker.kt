@@ -307,9 +307,11 @@ class StalkerClient(
     fun handshake(): String {
         synchronized(tokenLock) {
             var lastErr: Exception? = null
+            // Strict Stalker/Ministra clones verify prehash = sha1(previousToken) when renewing a session.
+            val prehash = if (token.isNotBlank()) sha1Hex(token) else "0"
             for (ua in uaCandidates()) {
                 try {
-                    val body = executeRaw(resolvedEndpoint, "stb", "handshake", mapOf("token" to token, "prehash" to "0"), ua, includeAuth = false)
+                    val body = executeRaw(resolvedEndpoint, "stb", "handshake", mapOf("token" to token, "prehash" to prehash), ua, includeAuth = false)
                     val (next, rnd) = extractHandshake(body)
                     if (next.isNotBlank()) {
                         token = next
@@ -324,6 +326,28 @@ class StalkerClient(
                 }
             }
             throw lastErr ?: StalkerException("Handshake failed")
+        }
+    }
+
+    /** Headers required by strict Stalker CDN/proxy servers on the actual media stream request. */
+    fun streamHeaders(): Map<String, String> = mapOf(
+        "Referer" to refererFor(resolvedEndpoint),
+        "Cookie" to "mac=${enc(mac)}; stb_lang=en; timezone=${enc(timezone)}"
+    )
+
+    /** Lightweight watchdog keepalive (`cur_play_type`: 1=Live, 2=VOD) to prevent session drops mid-stream. */
+    fun sendWatchdog(isLive: Boolean) {
+        if (token.isBlank()) return
+        runCatching {
+            api(
+                "watchdog",
+                "get_events",
+                mapOf(
+                    "cur_play_type" to if (isLive) "1" else "2",
+                    "event_active_id" to "0",
+                    "init" to "0"
+                )
+            )
         }
     }
 

@@ -374,6 +374,28 @@
                     android:layout_height="46dp"
                     android:layout_marginTop="10dp"
                     android:hint="@string/field_stalker_device_id"
+                    android:imeOptions="actionNext"
+                    android:inputType="textNoSuggestions"
+                    android:singleLine="true" />
+
+                <EditText
+                    android:id="@+id/stalkerDeviceId2"
+                    style="@style/Widget.OpenStream.Input"
+                    android:layout_width="match_parent"
+                    android:layout_height="46dp"
+                    android:layout_marginTop="10dp"
+                    android:hint="@string/field_stalker_device_id2"
+                    android:imeOptions="actionNext"
+                    android:inputType="textNoSuggestions"
+                    android:singleLine="true" />
+
+                <EditText
+                    android:id="@+id/stalkerSignature"
+                    style="@style/Widget.OpenStream.Input"
+                    android:layout_width="match_parent"
+                    android:layout_height="46dp"
+                    android:layout_marginTop="10dp"
+                    android:hint="@string/field_stalker_signature"
                     android:imeOptions="actionDone"
                     android:inputType="textNoSuggestions"
                     android:singleLine="true" />

@@ -37,7 +37,9 @@ sealed class TransferPayload {
         val portalUrl: String,
         val macAddress: String,
         val serialNumber: String = "",
-        val deviceId: String = ""
+        val deviceId: String = "",
+        val deviceId2: String = "",
+        val signature: String = ""
     ) : TransferPayload()
 }
 
@@ -354,8 +356,10 @@ class LocalSetupServer(
                     val mac = form["mac"]?.trim().orEmpty().take(32)
                     val sn = form["sn"]?.trim().orEmpty().take(128)
                     val devId = form["device_id"]?.trim().orEmpty().take(128)
+                    val devId2 = form["device_id2"]?.trim().orEmpty().take(128)
+                    val sig = form["signature"]?.trim().orEmpty().take(256)
                     if (portal.isEmpty() || mac.isEmpty()) null
-                    else TransferPayload.Stalker(name, portal, mac, sn, devId)
+                    else TransferPayload.Stalker(name, portal, mac, sn, devId, devId2, sig)
                 }
                 else -> {
                     val server = form["server"]?.trim().orEmpty().take(512)
@@ -466,6 +470,8 @@ input:focus{outline:none;border-color:#7C6CFF}
             val lMac = if (fr) "Adresse MAC" else "MAC address"
             val lSn = if (fr) "Numéro de série (optionnel)" else "Serial number (optional)"
             val lDev = if (fr) "Device ID (optionnel)" else "Device ID (optional)"
+            val lDev2 = if (fr) "Device ID 2 (optionnel)" else "Device ID 2 (optional)"
+            val lSig = if (fr) "Signature (optionnel)" else "Signature (optional)"
             val lSend = if (fr) "Envoyer sur la TV" else "Send to TV"
             val foot = if (fr) "Connexion locale directe sur votre Wi-Fi · rien n'est envoyé sur Internet." else "Direct local Wi-Fi transfer · nothing leaves your network."
             val body = """
@@ -504,6 +510,10 @@ input:focus{outline:none;border-color:#7C6CFF}
     <input id="sn" name="sn" type="text" autocomplete="off">
     <label for="device_id">$lDev</label>
     <input id="device_id" name="device_id" type="text" autocomplete="off">
+    <label for="device_id2">$lDev2</label>
+    <input id="device_id2" name="device_id2" type="text" autocomplete="off">
+    <label for="signature">$lSig</label>
+    <input id="signature" name="signature" type="text" autocomplete="off">
   </div>
   <button type="submit" class="btn">$lSend</button>
 </form>

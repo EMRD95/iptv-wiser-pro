@@ -121,7 +121,7 @@ class LoginActivity : AppCompatActivity() {
                 true
             } else false
         }
-        b.stalkerDeviceId.setOnEditorActionListener { _, actionId, _ ->
+        b.stalkerSignature.setOnEditorActionListener { _, actionId, _ ->
             if (actionId == EditorInfo.IME_ACTION_DONE) {
                 submit()
                 true
@@ -333,6 +333,8 @@ class LoginActivity : AppCompatActivity() {
                 b.stalkerMac.setText(payload.macAddress)
                 b.stalkerSn.setText(payload.serialNumber)
                 b.stalkerDeviceId.setText(payload.deviceId)
+                b.stalkerDeviceId2.setText(payload.deviceId2)
+                b.stalkerSignature.setText(payload.signature)
                 submit()
             }
         }
@@ -442,6 +444,8 @@ class LoginActivity : AppCompatActivity() {
         val name = b.stalkerName.text.toString().trim()
         val sn = b.stalkerSn.text.toString().trim()
         val deviceId = b.stalkerDeviceId.text.toString().trim()
+        val deviceId2 = b.stalkerDeviceId2.text.toString().trim()
+        val signature = b.stalkerSignature.text.toString().trim()
         if (url.isBlank() || macRaw.isBlank()) {
             showError(getString(R.string.login_missing_fields))
             return
@@ -454,7 +458,15 @@ class LoginActivity : AppCompatActivity() {
         b.stalkerMac.setText(normalizedMac)
         setBusy(true)
         lifecycleScope.launch {
-            val res = repo.loginStalker(name, url, normalizedMac, serialNumber = sn, deviceId = deviceId)
+            val res = repo.loginStalker(
+                name = name,
+                portalUrl = url,
+                macAddress = normalizedMac,
+                serialNumber = sn,
+                deviceId = deviceId,
+                deviceId2 = deviceId2,
+                signature = signature
+            )
             setBusy(false)
             res.onSuccess { p -> onProfileReady(p, skipAuth = true) }
                 .onFailure { e -> showError(errorMessage(e)) }

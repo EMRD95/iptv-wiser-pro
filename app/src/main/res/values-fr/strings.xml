@@ -34,6 +34,8 @@
     <string name="field_mac">Adresse MAC (00:1A:79:XX:XX:XX)</string>
     <string name="field_stalker_sn">Numéro de série (facultatif)</string>
     <string name="field_stalker_device_id">Device ID (facultatif)</string>
+    <string name="field_stalker_device_id2">Device ID 2 (facultatif)</string>
+    <string name="field_stalker_signature">Signature (facultatif)</string>
     <string name="login_invalid_mac">Adresse MAC invalide. Format attendu : 00:1A:79:XX:XX:XX.</string>
     <string name="login_stalker_bad_response">Le serveur n’a pas renvoyé une réponse MAG / Stalker valide.</string>
     <string name="field_name">Nom du profil (facultatif)</string>

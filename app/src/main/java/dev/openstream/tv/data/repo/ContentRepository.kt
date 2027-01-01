@@ -106,6 +106,15 @@ class ContentRepository(
         stalkerClients.remove(profileId)
     }
 
+    fun stalkerStreamHeaders(profile: ProfileEntity): Map<String, String> =
+        if (profile.type == "stalker") stalkerClient(profile).streamHeaders() else emptyMap()
+
+    suspend fun sendStalkerWatchdog(profile: ProfileEntity, isLive: Boolean) = withContext(Dispatchers.IO) {
+        if (profile.type == "stalker") {
+            stalkerClient(profile).sendWatchdog(isLive)
+        }
+    }
+
     private fun uaFor(profile: ProfileEntity): String =
         profile.userAgent.ifBlank { prefs.userAgent.ifBlank { XtreamClient.DEFAULT_USER_AGENT } }
 
