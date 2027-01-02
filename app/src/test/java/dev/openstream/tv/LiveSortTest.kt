@@ -2,7 +2,7 @@ package dev.openstream.tv
 
 import android.os.Looper
 import android.view.View
-import androidx.appcompat.app.AlertDialog
+import android.widget.TextView
 import androidx.recyclerview.widget.RecyclerView
 import androidx.test.core.app.ApplicationProvider
 import dev.openstream.tv.data.db.EpgEntity
@@ -26,7 +26,6 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
-import org.robolectric.shadows.ShadowAlertDialog
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [33])
@@ -135,11 +134,13 @@ class LiveSortTest {
 
     @Test
     @Config(sdk = [33], qualifiers = "w1280dp-h720dp-land")
-    fun liveFragmentSortDialogSortsFavoritesAscDescAndHidesRandomButton() {
+    fun liveFragmentSortButtonCyclesDefaultAscDescAndHidesRandomButton() {
         val activity = Robolectric.buildActivity(MainActivity::class.java, MainActivity.intent(app, MainActivity.TAB_LIVE)).setup().get()
         val categories = activity.findViewById<RecyclerView>(R.id.categories)
         val channels = activity.findViewById<RecyclerView>(R.id.channels)
         val sortBtn = activity.findViewById<View>(R.id.btnSortChannels)
+        val sortIcon = activity.findViewById<View>(R.id.btnSortIcon)
+        val sortLabel = activity.findViewById<TextView>(R.id.btnSortLabel)
         assertEquals(0, activity.resources.getIdentifier("btnRandomChannel", "id", activity.packageName))
         waitFor { categories.adapter != null && categories.adapter!!.itemCount >= 5 }
 
@@ -155,28 +156,30 @@ class LiveSortTest {
             return rows.filterIsInstance<LiveRow.Stream>().map { it.entity.name }
         }
 
-        // Default order = addedAt DESC
+        // Initial state: Default (unselected, icon visible, label hidden, addedAt DESC)
         waitFor { channelNames().size == 3 }
+        assertEquals(false, sortBtn.isSelected)
+        assertEquals(View.VISIBLE, sortIcon.visibility)
+        assertEquals(View.GONE, sortLabel.visibility)
         assertEquals(listOf("Zebra TV", "Middle Sport", "Beta Kids"), channelNames())
 
-        // Open sort dialog -> pick "Name (A-Z)" (index 1)
+        // Click 1 -> Name (A-Z)
         sortBtn.performClick()
         idle()
-        val dlg1 = ShadowAlertDialog.getLatestDialog() as AlertDialog
-        assertEquals(3, dlg1.listView.adapter.count)
-        dlg1.listView.performItemClick(dlg1.listView.getChildAt(1), 1, 1)
-        idle()
         assertEquals(LiveEpgFilter.SORT_NAME, app.container.prefs.liveSort)
+        assertEquals(true, sortBtn.isSelected)
+        assertEquals(View.GONE, sortIcon.visibility)
+        assertEquals(View.VISIBLE, sortLabel.visibility)
+        assertEquals("A-Z", sortLabel.text.toString())
         waitFor { channelNames() == listOf("Beta Kids", "Middle Sport", "Zebra TV") }
         assertEquals(listOf("Beta Kids", "Middle Sport", "Zebra TV"), channelNames())
 
-        // Open sort dialog -> pick "Name (Z-A)" (index 2)
+        // Click 2 -> Name (Z-A)
         sortBtn.performClick()
         idle()
-        val dlg2 = ShadowAlertDialog.getLatestDialog() as AlertDialog
-        dlg2.listView.performItemClick(dlg2.listView.getChildAt(2), 2, 2)
-        idle()
         assertEquals(LiveEpgFilter.SORT_NAME_DESC, app.container.prefs.liveSort)
+        assertEquals(true, sortBtn.isSelected)
+        assertEquals("Z-A", sortLabel.text.toString())
         waitFor { channelNames() == listOf("Zebra TV", "Middle Sport", "Beta Kids") }
         assertEquals(listOf("Zebra TV", "Middle Sport", "Beta Kids"), channelNames())
 
@@ -185,5 +188,13 @@ class LiveSortTest {
         idle()
         waitFor { channelNames().size == 2 }
         assertTrue(channelNames() == listOf("Alpha News", "Zebra TV"))
+
+        // Click 3 -> back to Default (unselected, icon visible, label hidden)
+        sortBtn.performClick()
+        idle()
+        assertEquals(LiveEpgFilter.SORT_DEFAULT, app.container.prefs.liveSort)
+        assertEquals(false, sortBtn.isSelected)
+        assertEquals(View.VISIBLE, sortIcon.visibility)
+        assertEquals(View.GONE, sortLabel.visibility)
     }
 }

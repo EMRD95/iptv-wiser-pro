@@ -290,18 +290,38 @@
                     android:tint="@color/textSecondary" />
             </LinearLayout>
 
-            <ImageView
+            <FrameLayout
                 android:id="@+id/btnSortChannels"
                 android:layout_width="38dp"
                 android:layout_height="match_parent"
                 android:layout_marginStart="6dp"
-                android:background="@drawable/selector_login_field"
+                android:background="@drawable/selector_sort_button"
                 android:clickable="true"
                 android:contentDescription="@string/sort_channels"
-                android:focusable="true"
-                android:padding="8dp"
-                android:src="@drawable/ic_sort"
-                android:tint="@color/white" />
+                android:focusable="true">
+
+                <ImageView
+                    android:id="@+id/btnSortIcon"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:contentDescription="@null"
+                    android:padding="8dp"
+                    android:src="@drawable/ic_sort"
+                    android:tint="@color/white" />
+
+                <TextView
+                    android:id="@+id/btnSortLabel"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:gravity="center"
+                    android:importantForAccessibility="no"
+                    android:includeFontPadding="false"
+                    android:maxLines="1"
+                    android:textColor="@color/white"
+                    android:textSize="11sp"
+                    android:textStyle="bold"
+                    android:visibility="gone" />
+            </FrameLayout>
 
             <ImageView
                 android:id="@+id/btnToggleView"

@@ -195,7 +195,7 @@ class LiveFragment : Fragment() {
             }
         })
 
-        b.btnSortChannels.setOnClickListener { showSortDialog() }
+        b.btnSortChannels.setOnClickListener { cycleSortMode() }
         updateSortButton()
 
         b.btnToggleView.setOnClickListener {
@@ -269,45 +269,29 @@ class LiveFragment : Fragment() {
 
     private fun updateSortButton() {
         val binding = _b ?: return
-        val active = prefs.liveSort != LiveEpgFilter.SORT_DEFAULT
-        val tintColor = androidx.core.content.ContextCompat.getColor(
-            requireContext(),
-            if (active) R.color.primaryLight else R.color.white
-        )
-        androidx.core.widget.ImageViewCompat.setImageTintList(
-            binding.btnSortChannels,
-            android.content.res.ColorStateList.valueOf(tintColor)
-        )
-        val label = when (prefs.liveSort) {
-            LiveEpgFilter.SORT_NAME -> getString(R.string.sort_name)
-            LiveEpgFilter.SORT_NAME_DESC -> getString(R.string.sort_name_desc)
-            else -> getString(R.string.sort_default)
+        val sort = prefs.liveSort
+        val (badgeRes, labelRes) = when (sort) {
+            LiveEpgFilter.SORT_NAME -> R.string.sort_badge_asc to R.string.sort_name
+            LiveEpgFilter.SORT_NAME_DESC -> R.string.sort_badge_desc to R.string.sort_name_desc
+            else -> 0 to R.string.sort_default
         }
-        binding.btnSortChannels.contentDescription = getString(R.string.sort_label, label)
+        val active = badgeRes != 0
+        binding.btnSortChannels.isSelected = active
+        binding.btnSortIcon.visibility = if (active) View.GONE else View.VISIBLE
+        binding.btnSortLabel.visibility = if (active) View.VISIBLE else View.GONE
+        if (active) binding.btnSortLabel.setText(badgeRes)
+        binding.btnSortChannels.contentDescription = getString(R.string.sort_label, getString(labelRes))
     }
 
-    private fun showSortDialog() {
-        val ctx = context ?: return
-        val keys = arrayOf(LiveEpgFilter.SORT_DEFAULT, LiveEpgFilter.SORT_NAME, LiveEpgFilter.SORT_NAME_DESC)
-        val labels = arrayOf(
-            getString(R.string.sort_default),
-            getString(R.string.sort_name),
-            getString(R.string.sort_name_desc)
-        )
-        val checked = keys.indexOf(prefs.liveSort).coerceAtLeast(0)
-        com.google.android.material.dialog.MaterialAlertDialogBuilder(ctx, R.style.Theme_OpenStream_Dialog)
-            .setTitle(R.string.sort_channels)
-            .setSingleChoiceItems(labels, checked) { dlg, which ->
-                val next = keys[which]
-                if (prefs.liveSort != next) {
-                    prefs.liveSort = next
-                    updateSortButton()
-                    loadChannels(reset = true, scrollToTop = true)
-                }
-                dlg.dismiss()
-            }
-            .setNegativeButton(R.string.cancel, null)
-            .show()
+    private fun cycleSortMode() {
+        val next = when (prefs.liveSort) {
+            LiveEpgFilter.SORT_NAME -> LiveEpgFilter.SORT_NAME_DESC
+            LiveEpgFilter.SORT_NAME_DESC -> LiveEpgFilter.SORT_DEFAULT
+            else -> LiveEpgFilter.SORT_NAME
+        }
+        prefs.liveSort = next
+        updateSortButton()
+        loadChannels(reset = true, scrollToTop = true)
     }
 
     private fun applyChannelLayoutMode() {
