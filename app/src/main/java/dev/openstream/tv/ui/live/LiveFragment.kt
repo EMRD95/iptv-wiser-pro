@@ -195,12 +195,13 @@ class LiveFragment : Fragment() {
             }
         })
 
+        b.btnSortChannels.setOnClickListener { cycleSortMode() }
+        updateSortButton()
+
         b.btnToggleView.setOnClickListener {
             isGridMode = !isGridMode
             applyChannelLayoutMode()
         }
-
-        b.btnRandomChannel.setOnClickListener { openRandomChannel() }
 
         b.btnFavChannel.setOnClickListener {
             val stream = loadedChannels.firstOrNull { it.streamId == previewStreamId }
@@ -264,6 +265,33 @@ class LiveFragment : Fragment() {
                 rv.findViewHolderForAdapterPosition(pos)?.itemView?.requestFocus()
             }
         }
+    }
+
+    private fun updateSortButton() {
+        val binding = _b ?: return
+        val sort = prefs.liveSort
+        val (badgeRes, labelRes) = when (sort) {
+            LiveEpgFilter.SORT_NAME -> R.string.sort_badge_asc to R.string.sort_name
+            LiveEpgFilter.SORT_NAME_DESC -> R.string.sort_badge_desc to R.string.sort_name_desc
+            else -> 0 to R.string.sort_default
+        }
+        val active = badgeRes != 0
+        binding.btnSortChannels.isSelected = active
+        binding.btnSortIcon.visibility = if (active) View.GONE else View.VISIBLE
+        binding.btnSortLabel.visibility = if (active) View.VISIBLE else View.GONE
+        if (active) binding.btnSortLabel.setText(badgeRes)
+        binding.btnSortChannels.contentDescription = getString(R.string.sort_label, getString(labelRes))
+    }
+
+    private fun cycleSortMode() {
+        val next = when (prefs.liveSort) {
+            LiveEpgFilter.SORT_NAME -> LiveEpgFilter.SORT_NAME_DESC
+            LiveEpgFilter.SORT_NAME_DESC -> LiveEpgFilter.SORT_DEFAULT
+            else -> LiveEpgFilter.SORT_NAME
+        }
+        prefs.liveSort = next
+        updateSortButton()
+        loadChannels(reset = true, scrollToTop = true)
     }
 
     private fun applyChannelLayoutMode() {
@@ -477,21 +505,34 @@ class LiveFragment : Fragment() {
         loadChannelsJob = viewLifecycleOwner.lifecycleScope.launch {
             val epgOnly = prefs.hideLiveWithoutEpg
             val blocked = blockedLiveArg()
+            val sort = prefs.liveSort
             val (streams, isGrouped) = withContext(Dispatchers.IO) {
                 if (query.isNotBlank()) {
-                    val found = LiveEpgFilter.search(db, profileId, query, epgOnly, blocked)
+                    val found = LiveEpgFilter.search(db, profileId, query, epgOnly, blocked, sort)
                     if (cat == CATEGORY_ALL) {
                         found to false
                     } else {
-                        val sorted = found.sortedWith(compareBy({ categoryOrder(it.categoryId) }, { it.position }, { it.name.lowercase() }))
+                        val sorted = when (sort) {
+                            LiveEpgFilter.SORT_NAME -> found.sortedWith(compareBy({ categoryOrder(it.categoryId) }, { it.name.lowercase() }))
+                            LiveEpgFilter.SORT_NAME_DESC -> found.sortedWith(compareBy<LiveStreamEntity> { categoryOrder(it.categoryId) }.thenByDescending { it.name.lowercase() })
+                            else -> found.sortedWith(compareBy({ categoryOrder(it.categoryId) }, { it.position }, { it.name.lowercase() }))
+                        }
                         sorted to true
                     }
                 } else {
                     when (cat) {
                         CATEGORY_RECENT -> recentChannels to false
-                        CATEGORY_FAV -> favorites.mapNotNull { id -> db.liveDao().byStreamId(profileId, id) } to false
-                        CATEGORY_ALL -> LiveEpgFilter.streamsPage(db, profileId, CATEGORY_ALL, PAGE_SIZE, offset, epgOnly, blocked) to false
-                        else -> LiveEpgFilter.streamsPage(db, profileId, cat, PAGE_SIZE, offset, epgOnly, blocked) to false
+                        CATEGORY_FAV -> {
+                            val favStreams = favorites.mapNotNull { id -> db.liveDao().byStreamId(profileId, id) }
+                            val sorted = when (sort) {
+                                LiveEpgFilter.SORT_NAME -> favStreams.sortedBy { it.name.lowercase() }
+                                LiveEpgFilter.SORT_NAME_DESC -> favStreams.sortedByDescending { it.name.lowercase() }
+                                else -> favStreams
+                            }
+                            sorted to false
+                        }
+                        CATEGORY_ALL -> LiveEpgFilter.streamsPage(db, profileId, CATEGORY_ALL, PAGE_SIZE, offset, epgOnly, blocked, sort) to false
+                        else -> LiveEpgFilter.streamsPage(db, profileId, cat, PAGE_SIZE, offset, epgOnly, blocked, sort) to false
                     }
                 }
             }
@@ -657,43 +698,6 @@ class LiveFragment : Fragment() {
                 p.playWhenReady = true
             } catch (_: Exception) {
                 // Preview failures are non fatal.
-            }
-        }
-    }
-
-    private fun openRandomChannel() {
-        val ctx = context ?: return
-        val cat = selectedCategory
-        val useAll = cat == CATEGORY_ALL || (!previewPanelEnabled && !showingChannelsOnPhone)
-        val startPortrait = !previewPanelEnabled
-        viewLifecycleOwner.lifecycleScope.launch {
-            val epgOnly = prefs.hideLiveWithoutEpg
-            val blocked = blockedLiveArg()
-            val stream = withContext(Dispatchers.IO) {
-                when {
-                    !useAll && cat == CATEGORY_FAV && favorites.isNotEmpty() -> {
-                        val id = favorites.random()
-                        db.liveDao().byStreamId(profileId, id)
-                    }
-                    !useAll && cat == CATEGORY_RECENT && recentChannels.isNotEmpty() -> recentChannels.random()
-                    !useAll && !cat.isNullOrBlank() ->
-                        LiveEpgFilter.randomStreamInCategory(db, profileId, cat, epgOnly, blocked)
-                            ?: LiveEpgFilter.randomStream(db, profileId, epgOnly, blocked)
-                    else -> LiveEpgFilter.randomStream(db, profileId, epgOnly, blocked)
-                }
-            }
-            if (stream != null) {
-                releasePreviewPlayer()
-                Nav.playLive(
-                    ctx,
-                    profileId,
-                    stream,
-                    randomMode = true,
-                    randomScopeAll = useAll,
-                    startPortrait = startPortrait
-                )
-            } else {
-                ToastHelper.show(ctx, getString(R.string.error_no_content))
             }
         }
     }
