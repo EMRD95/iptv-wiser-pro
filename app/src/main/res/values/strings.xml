@@ -177,6 +177,9 @@
 
     <!-- Movies / Series -->
     <string name="sort_name">Name (A-Z)</string>
+    <string name="sort_default">Default</string>
+    <string name="sort_number">Channel number</string>
+    <string name="sort_channels">Sort channels</string>
     <string name="sort_rating">Rating</string>
     <string name="sort_added">Recently added</string>
     <string name="sort_label">Sort: %1$s</string>

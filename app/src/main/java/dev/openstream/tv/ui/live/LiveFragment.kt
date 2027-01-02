@@ -195,6 +195,9 @@ class LiveFragment : Fragment() {
             }
         })
 
+        b.btnSortChannels.setOnClickListener { showSortDialog() }
+        updateSortButton()
+
         b.btnToggleView.setOnClickListener {
             isGridMode = !isGridMode
             applyChannelLayoutMode()
@@ -264,6 +267,49 @@ class LiveFragment : Fragment() {
                 rv.findViewHolderForAdapterPosition(pos)?.itemView?.requestFocus()
             }
         }
+    }
+
+    private fun updateSortButton() {
+        val binding = _b ?: return
+        val active = prefs.liveSort != LiveEpgFilter.SORT_DEFAULT
+        val tintColor = androidx.core.content.ContextCompat.getColor(
+            requireContext(),
+            if (active) R.color.primaryLight else R.color.white
+        )
+        androidx.core.widget.ImageViewCompat.setImageTintList(
+            binding.btnSortChannels,
+            android.content.res.ColorStateList.valueOf(tintColor)
+        )
+        val label = when (prefs.liveSort) {
+            LiveEpgFilter.SORT_NAME -> getString(R.string.sort_name)
+            LiveEpgFilter.SORT_NUMBER -> getString(R.string.sort_number)
+            else -> getString(R.string.sort_default)
+        }
+        binding.btnSortChannels.contentDescription = getString(R.string.sort_label, label)
+    }
+
+    private fun showSortDialog() {
+        val ctx = context ?: return
+        val keys = arrayOf(LiveEpgFilter.SORT_DEFAULT, LiveEpgFilter.SORT_NAME, LiveEpgFilter.SORT_NUMBER)
+        val labels = arrayOf(
+            getString(R.string.sort_default),
+            getString(R.string.sort_name),
+            getString(R.string.sort_number)
+        )
+        val checked = keys.indexOf(prefs.liveSort).coerceAtLeast(0)
+        com.google.android.material.dialog.MaterialAlertDialogBuilder(ctx, R.style.Theme_OpenStream_Dialog)
+            .setTitle(R.string.sort_channels)
+            .setSingleChoiceItems(labels, checked) { dlg, which ->
+                val next = keys[which]
+                if (prefs.liveSort != next) {
+                    prefs.liveSort = next
+                    updateSortButton()
+                    loadChannels(reset = true, scrollToTop = true)
+                }
+                dlg.dismiss()
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
     }
 
     private fun applyChannelLayoutMode() {
@@ -477,21 +523,34 @@ class LiveFragment : Fragment() {
         loadChannelsJob = viewLifecycleOwner.lifecycleScope.launch {
             val epgOnly = prefs.hideLiveWithoutEpg
             val blocked = blockedLiveArg()
+            val sort = prefs.liveSort
             val (streams, isGrouped) = withContext(Dispatchers.IO) {
                 if (query.isNotBlank()) {
-                    val found = LiveEpgFilter.search(db, profileId, query, epgOnly, blocked)
+                    val found = LiveEpgFilter.search(db, profileId, query, epgOnly, blocked, sort)
                     if (cat == CATEGORY_ALL) {
                         found to false
                     } else {
-                        val sorted = found.sortedWith(compareBy({ categoryOrder(it.categoryId) }, { it.position }, { it.name.lowercase() }))
+                        val sorted = when (sort) {
+                            LiveEpgFilter.SORT_NAME -> found.sortedWith(compareBy({ categoryOrder(it.categoryId) }, { it.name.lowercase() }))
+                            LiveEpgFilter.SORT_NUMBER -> found.sortedWith(compareBy({ categoryOrder(it.categoryId) }, { if (it.num > 0) it.num else Int.MAX_VALUE }, { it.name.lowercase() }))
+                            else -> found.sortedWith(compareBy({ categoryOrder(it.categoryId) }, { it.position }, { it.name.lowercase() }))
+                        }
                         sorted to true
                     }
                 } else {
                     when (cat) {
                         CATEGORY_RECENT -> recentChannels to false
-                        CATEGORY_FAV -> favorites.mapNotNull { id -> db.liveDao().byStreamId(profileId, id) } to false
-                        CATEGORY_ALL -> LiveEpgFilter.streamsPage(db, profileId, CATEGORY_ALL, PAGE_SIZE, offset, epgOnly, blocked) to false
-                        else -> LiveEpgFilter.streamsPage(db, profileId, cat, PAGE_SIZE, offset, epgOnly, blocked) to false
+                        CATEGORY_FAV -> {
+                            val favStreams = favorites.mapNotNull { id -> db.liveDao().byStreamId(profileId, id) }
+                            val sorted = when (sort) {
+                                LiveEpgFilter.SORT_NAME -> favStreams.sortedBy { it.name.lowercase() }
+                                LiveEpgFilter.SORT_NUMBER -> favStreams.sortedWith(compareBy({ if (it.num > 0) it.num else Int.MAX_VALUE }, { it.name.lowercase() }))
+                                else -> favStreams
+                            }
+                            sorted to false
+                        }
+                        CATEGORY_ALL -> LiveEpgFilter.streamsPage(db, profileId, CATEGORY_ALL, PAGE_SIZE, offset, epgOnly, blocked, sort) to false
+                        else -> LiveEpgFilter.streamsPage(db, profileId, cat, PAGE_SIZE, offset, epgOnly, blocked, sort) to false
                     }
                 }
             }

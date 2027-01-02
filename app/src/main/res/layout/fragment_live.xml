@@ -304,6 +304,19 @@
             </LinearLayout>
 
             <ImageView
+                android:id="@+id/btnSortChannels"
+                android:layout_width="38dp"
+                android:layout_height="match_parent"
+                android:layout_marginStart="6dp"
+                android:background="@drawable/selector_login_field"
+                android:clickable="true"
+                android:contentDescription="@string/sort_channels"
+                android:focusable="true"
+                android:padding="8dp"
+                android:src="@drawable/ic_sort"
+                android:tint="@color/white" />
+
+            <ImageView
                 android:id="@+id/btnToggleView"
                 android:layout_width="38dp"
                 android:layout_height="match_parent"
