@@ -160,25 +160,12 @@
                 android:id="@+id/btnManageCategories"
                 android:layout_width="34dp"
                 android:layout_height="34dp"
-                android:layout_marginEnd="4dp"
                 android:background="@drawable/selector_header_circle"
                 android:clickable="true"
                 android:contentDescription="@string/settings_manage_categories"
                 android:focusable="true"
                 android:padding="7dp"
                 android:src="@drawable/ic_tune"
-                android:tint="@color/white" />
-
-            <ImageView
-                android:id="@+id/btnRandomChannel"
-                android:layout_width="36dp"
-                android:layout_height="36dp"
-                android:background="@drawable/selector_header_circle"
-                android:clickable="true"
-                android:contentDescription="@string/live_random"
-                android:focusable="true"
-                android:padding="8dp"
-                android:src="@drawable/ic_shuffle"
                 android:tint="@color/white" />
         </LinearLayout>
 
@@ -302,6 +289,39 @@
                     android:src="@drawable/ic_search"
                     android:tint="@color/textSecondary" />
             </LinearLayout>
+
+            <FrameLayout
+                android:id="@+id/btnSortChannels"
+                android:layout_width="38dp"
+                android:layout_height="match_parent"
+                android:layout_marginStart="6dp"
+                android:background="@drawable/selector_sort_button"
+                android:clickable="true"
+                android:contentDescription="@string/sort_channels"
+                android:focusable="true">
+
+                <ImageView
+                    android:id="@+id/btnSortIcon"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:contentDescription="@null"
+                    android:padding="8dp"
+                    android:src="@drawable/ic_sort"
+                    android:tint="@color/white" />
+
+                <TextView
+                    android:id="@+id/btnSortLabel"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:gravity="center"
+                    android:importantForAccessibility="no"
+                    android:includeFontPadding="false"
+                    android:maxLines="1"
+                    android:textColor="@color/white"
+                    android:textSize="11sp"
+                    android:textStyle="bold"
+                    android:visibility="gone" />
+            </FrameLayout>
 
             <ImageView
                 android:id="@+id/btnToggleView"

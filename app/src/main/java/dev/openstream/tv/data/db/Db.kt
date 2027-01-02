@@ -541,6 +541,9 @@ interface LiveDao {
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertStreams(items: List<LiveStreamEntity>)
+
+    @androidx.room.RawQuery
+    suspend fun streamsRaw(query: androidx.sqlite.db.SupportSQLiteQuery): List<LiveStreamEntity>
 }
 
 @Dao

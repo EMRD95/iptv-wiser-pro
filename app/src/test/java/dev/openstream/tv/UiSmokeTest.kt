@@ -252,7 +252,7 @@ class UiSmokeTest {
             launched.getBooleanExtra(dev.openstream.tv.ui.player.PlayerActivity.EXTRA_RANDOM_SCOPE_ALL, false)
         )
         assertNotNull(activity.findViewById<View>(R.id.btnToggleView))
-        assertNotNull(activity.findViewById<View>(R.id.btnRandomChannel))
+        assertNotNull(activity.findViewById<View>(R.id.btnSortChannels))
         assertNotNull(activity.findViewById<View>(R.id.previewPanel))
         val skipSync = activity.findViewById<View>(R.id.btnSkipSync)
         assertNotNull(skipSync)

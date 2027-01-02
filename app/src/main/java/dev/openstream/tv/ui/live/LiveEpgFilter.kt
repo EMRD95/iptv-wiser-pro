@@ -1,5 +1,6 @@
 package dev.openstream.tv.ui.live
 
+import androidx.sqlite.db.SimpleSQLiteQuery
 import dev.openstream.tv.data.db.AppDatabase
 import dev.openstream.tv.data.db.CategoryCount
 import dev.openstream.tv.data.db.LiveStreamEntity
@@ -74,6 +75,64 @@ object LiveEpgFilter {
         }
     }
 
+    const val SORT_DEFAULT = "default"
+    const val SORT_NAME = "name"
+    const val SORT_NAME_DESC = "name_desc"
+
+    private fun normalizeSort(sort: String): String = when (sort) {
+        SORT_NAME, SORT_NAME_DESC -> sort
+        else -> SORT_DEFAULT
+    }
+
+    private fun orderByClause(sort: String): String = when (normalizeSort(sort)) {
+        SORT_NAME -> "s.name COLLATE NOCASE ASC, s.position ASC"
+        SORT_NAME_DESC -> "s.name COLLATE NOCASE DESC, s.position ASC"
+        else -> "s.position ASC, s.name COLLATE NOCASE ASC"
+    }
+
+    private fun buildSortedQuery(
+        profileId: Long,
+        categoryId: String?,
+        searchQuery: String?,
+        limit: Int,
+        offset: Int,
+        req: Boolean?,
+        blockedCats: List<String>?,
+        sort: String
+    ): SimpleSQLiteQuery {
+        val args = ArrayList<Any>()
+        val sql = StringBuilder("SELECT s.* FROM live_streams s WHERE s.profileId = ?")
+        args.add(profileId)
+        if (!categoryId.isNullOrEmpty()) {
+            sql.append(" AND s.categoryId = ?")
+            args.add(categoryId)
+        }
+        if (!searchQuery.isNullOrEmpty()) {
+            sql.append(" AND s.name LIKE '%' || ? || '%'")
+            args.add(searchQuery)
+        }
+        if (blockedCats != null) {
+            sql.append(" AND s.isAdult = 0")
+            if (blockedCats.isNotEmpty()) {
+                sql.append(" AND s.categoryId NOT IN (")
+                sql.append(blockedCats.joinToString(",") { "?" })
+                sql.append(')')
+                args.addAll(blockedCats)
+            }
+            sql.append(" AND NOT EXISTS (SELECT 1 FROM live_categories pc WHERE pc.profileId = s.profileId AND pc.categoryId = s.categoryId AND pc.restricted = 1)")
+        }
+        when (req) {
+            true -> sql.append(" AND s.epgChannelId != '' AND EXISTS (SELECT 1 FROM epg e WHERE e.profileId = s.profileId AND e.channelId = s.epgChannelId)")
+            false -> sql.append(" AND s.epgChannelId != ''")
+            null -> Unit
+        }
+        sql.append(" ORDER BY ").append(orderByClause(sort))
+        sql.append(" LIMIT ? OFFSET ?")
+        args.add(limit)
+        args.add(offset)
+        return SimpleSQLiteQuery(sql.toString(), args.toTypedArray())
+    }
+
     suspend fun streamsPage(
         db: AppDatabase,
         profileId: Long,
@@ -81,10 +140,14 @@ object LiveEpgFilter {
         limit: Int,
         offset: Int,
         epgOnly: Boolean,
-        blockedCats: List<String>? = null
+        blockedCats: List<String>? = null,
+        sort: String = SORT_DEFAULT
     ): List<LiveStreamEntity> {
         val dao = db.liveDao()
         val req = requirePrograms(db, profileId, epgOnly)
+        if (normalizeSort(sort) != SORT_DEFAULT) {
+            return dao.streamsRaw(buildSortedQuery(profileId, categoryId, null, limit, offset, req, blockedCats, sort))
+        }
         return if (blockedCats != null) {
             when (req) {
                 null -> dao.streamsPageFiltered(profileId, categoryId, limit, offset, blockedCats)
@@ -115,9 +178,19 @@ object LiveEpgFilter {
         }
     }
 
-    suspend fun search(db: AppDatabase, profileId: Long, query: String, epgOnly: Boolean, blockedCats: List<String>? = null): List<LiveStreamEntity> {
+    suspend fun search(
+        db: AppDatabase,
+        profileId: Long,
+        query: String,
+        epgOnly: Boolean,
+        blockedCats: List<String>? = null,
+        sort: String = SORT_DEFAULT
+    ): List<LiveStreamEntity> {
         val dao = db.liveDao()
         val req = requirePrograms(db, profileId, epgOnly)
+        if (normalizeSort(sort) != SORT_DEFAULT) {
+            return dao.streamsRaw(buildSortedQuery(profileId, null, query, 250, 0, req, blockedCats, sort))
+        }
         return if (blockedCats != null) {
             when (req) {
                 null -> dao.searchFiltered(profileId, query, blockedCats)
