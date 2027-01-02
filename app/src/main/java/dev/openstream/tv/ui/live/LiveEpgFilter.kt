@@ -77,16 +77,16 @@ object LiveEpgFilter {
 
     const val SORT_DEFAULT = "default"
     const val SORT_NAME = "name"
-    const val SORT_NUMBER = "number"
+    const val SORT_NAME_DESC = "name_desc"
 
     private fun normalizeSort(sort: String): String = when (sort) {
-        SORT_NAME, SORT_NUMBER -> sort
+        SORT_NAME, SORT_NAME_DESC -> sort
         else -> SORT_DEFAULT
     }
 
     private fun orderByClause(sort: String): String = when (normalizeSort(sort)) {
         SORT_NAME -> "s.name COLLATE NOCASE ASC, s.position ASC"
-        SORT_NUMBER -> "CASE WHEN s.num > 0 THEN s.num ELSE 2147483647 END ASC, s.name COLLATE NOCASE ASC"
+        SORT_NAME_DESC -> "s.name COLLATE NOCASE DESC, s.position ASC"
         else -> "s.position ASC, s.name COLLATE NOCASE ASC"
     }
 

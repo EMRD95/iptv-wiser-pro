@@ -135,7 +135,7 @@
     <string name="catch_up_unavailable">Le replay n’est pas disponible pour cette chaîne.</string>
     <string name="sort_name">Nom (A-Z)</string>
     <string name="sort_default">Par défaut</string>
-    <string name="sort_number">Numéro de chaîne</string>
+    <string name="sort_name_desc">Nom (Z-A)</string>
     <string name="sort_channels">Trier les chaînes</string>
     <string name="sort_rating">Note</string>
     <string name="sort_added">Ajout récent</string>

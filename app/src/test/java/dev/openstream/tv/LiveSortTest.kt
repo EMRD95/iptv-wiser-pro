@@ -76,8 +76,8 @@ class LiveSortTest {
         db.favoriteDao().insert(FavoriteEntity(profileId = profileId, kind = "live", streamId = "c4", name = "Beta Kids", categoryId = "1", addedAt = 100L))
         db.favoriteDao().insert(FavoriteEntity(profileId = profileId, kind = "live", streamId = "c3", name = "Middle Sport", categoryId = "1", addedAt = 200L))
         db.favoriteDao().insert(FavoriteEntity(profileId = profileId, kind = "live", streamId = "c1", name = "Zebra TV", categoryId = "1", addedAt = 300L))
+        db.recentLiveDao().upsert(RecentLiveEntity(profileId = profileId, streamId = "c2", name = "Alpha News", categoryId = "1", watchedAt = 600L))
         db.recentLiveDao().upsert(RecentLiveEntity(profileId = profileId, streamId = "c1", name = "Zebra TV", categoryId = "1", watchedAt = 500L))
-        db.recentLiveDao().upsert(RecentLiveEntity(profileId = profileId, streamId = "c2", name = "Alpha News", categoryId = "1", watchedAt = 400L))
     }
 
     private fun idle() = shadowOf(Looper.getMainLooper()).idle()
@@ -93,7 +93,7 @@ class LiveSortTest {
     }
 
     @Test
-    fun liveEpgFilterSortsByDefaultNameAndNumberWithEpgAndParental() = runBlocking {
+    fun liveEpgFilterSortsByDefaultNameAscAndDescWithEpgAndParental() = runBlocking {
         val db = app.container.db
         val prefs = app.container.prefs
 
@@ -112,10 +112,10 @@ class LiveSortTest {
             LiveEpgFilter.streamsPage(db, profileId, "", 50, 0, epgOnly = false, blockedCats = blocked, sort = LiveEpgFilter.SORT_NAME).map { it.name }
         )
 
-        // Channel number ASC puts positive numbers ascending first, then 0/unset sorted by name
+        // Alphabetical Z-A with Parental ON excludes adult category
         assertEquals(
-            listOf("Beta Kids", "Alpha News", "Zebra TV", "Middle Sport"),
-            LiveEpgFilter.streamsPage(db, profileId, "", 50, 0, epgOnly = false, blockedCats = blocked, sort = LiveEpgFilter.SORT_NUMBER).map { it.name }
+            listOf("Zebra TV", "Middle Sport", "Beta Kids", "Alpha News"),
+            LiveEpgFilter.streamsPage(db, profileId, "", 50, 0, epgOnly = false, blockedCats = blocked, sort = LiveEpgFilter.SORT_NAME_DESC).map { it.name }
         )
 
         // EPG-only + sorted A-Z returns only channels with real EPG programs
@@ -126,8 +126,8 @@ class LiveSortTest {
 
         // Search honors sort & parental
         assertEquals(
-            listOf("Beta Kids", "Middle Sport", "Zebra TV"),
-            LiveEpgFilter.search(db, profileId, " ", epgOnly = false, blockedCats = blocked, sort = LiveEpgFilter.SORT_NAME)
+            listOf("Zebra TV", "Middle Sport", "Beta Kids"),
+            LiveEpgFilter.search(db, profileId, " ", epgOnly = false, blockedCats = blocked, sort = LiveEpgFilter.SORT_NAME_DESC)
                 .filter { it.streamId != "c2" }
                 .map { it.name }
         )
@@ -135,11 +135,12 @@ class LiveSortTest {
 
     @Test
     @Config(sdk = [33], qualifiers = "w1280dp-h720dp-land")
-    fun liveFragmentSortDialogSortsFavoritesAlphabeticallyAndByNumber() {
+    fun liveFragmentSortDialogSortsFavoritesAscDescAndHidesRandomButton() {
         val activity = Robolectric.buildActivity(MainActivity::class.java, MainActivity.intent(app, MainActivity.TAB_LIVE)).setup().get()
         val categories = activity.findViewById<RecyclerView>(R.id.categories)
         val channels = activity.findViewById<RecyclerView>(R.id.channels)
         val sortBtn = activity.findViewById<View>(R.id.btnSortChannels)
+        assertEquals(0, activity.resources.getIdentifier("btnRandomChannel", "id", activity.packageName))
         waitFor { categories.adapter != null && categories.adapter!!.itemCount >= 5 }
 
         // Select Favorites category (index 0: Favorites, Recent, All, General, Adults)
@@ -169,20 +170,20 @@ class LiveSortTest {
         waitFor { channelNames() == listOf("Beta Kids", "Middle Sport", "Zebra TV") }
         assertEquals(listOf("Beta Kids", "Middle Sport", "Zebra TV"), channelNames())
 
-        // Open sort dialog -> pick "Channel number" (index 2)
+        // Open sort dialog -> pick "Name (Z-A)" (index 2)
         sortBtn.performClick()
         idle()
         val dlg2 = ShadowAlertDialog.getLatestDialog() as AlertDialog
         dlg2.listView.performItemClick(dlg2.listView.getChildAt(2), 2, 2)
         idle()
-        assertEquals(LiveEpgFilter.SORT_NUMBER, app.container.prefs.liveSort)
-        waitFor { channelNames() == listOf("Beta Kids", "Zebra TV", "Middle Sport") }
-        assertEquals(listOf("Beta Kids", "Zebra TV", "Middle Sport"), channelNames())
+        assertEquals(LiveEpgFilter.SORT_NAME_DESC, app.container.prefs.liveSort)
+        waitFor { channelNames() == listOf("Zebra TV", "Middle Sport", "Beta Kids") }
+        assertEquals(listOf("Zebra TV", "Middle Sport", "Beta Kids"), channelNames())
 
-        // Recent category (index 1) MUST preserve most-recently-watched order even when sort = number!
+        // Recent category (index 1) MUST preserve most-recently-watched order even when sort = name_desc!
         categories.findViewHolderForAdapterPosition(1)!!.itemView.performClick()
         idle()
         waitFor { channelNames().size == 2 }
-        assertTrue(channelNames() == listOf("Zebra TV", "Alpha News"))
+        assertTrue(channelNames() == listOf("Alpha News", "Zebra TV"))
     }
 }

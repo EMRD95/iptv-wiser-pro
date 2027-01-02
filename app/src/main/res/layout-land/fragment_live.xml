@@ -377,19 +377,6 @@
                 android:padding="7dp"
                 android:src="@drawable/ic_list"
                 android:tint="@color/white" />
-
-            <ImageView
-                android:id="@+id/btnRandomChannel"
-                android:layout_width="36dp"
-                android:layout_height="match_parent"
-                android:layout_marginStart="6dp"
-                android:background="@drawable/selector_login_field"
-                android:clickable="true"
-                android:contentDescription="@string/live_random"
-                android:focusable="true"
-                android:padding="7dp"
-                android:src="@drawable/ic_shuffle"
-                android:tint="@color/white" />
         </LinearLayout>
 
         <androidx.recyclerview.widget.RecyclerView
