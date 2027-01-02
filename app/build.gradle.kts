@@ -19,8 +19,8 @@ android {
         applicationId = "dev.iptvwiser.pro"
         minSdk = 23
         targetSdk = 35
-        versionCode = 18
-        versionName = "1.0.17"
+        versionCode = 19
+        versionName = "1.0.18"
         vectorDrawables.useSupportLibrary = true
         ndk {
             abiFilters += listOf("armeabi-v7a", "arm64-v8a", "x86_64")
